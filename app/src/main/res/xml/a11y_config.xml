@@ -1,9 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  與 0.25 小米版對齊：
+  - isAccessibilityTool="true"：陸版 HyperOS 會擋「非輔助工具」的無障礙服務讀取設定頁，
+    沒宣告時會出現「收到設定頁事件，但未讀到設定內容；最後視窗 無」。
+  - flagReportViewIds：讓 viewIdResourceName 有值，確定鍵 android:id/button1 才找得到。
+-->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:accessibilityEventTypes="typeWindowStateChanged|typeWindowsChanged|typeWindowContentChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
-    android:accessibilityFlags="flagRetrieveInteractiveWindows|flagIncludeNotImportantViews"
+    android:accessibilityFlags="flagRetrieveInteractiveWindows|flagIncludeNotImportantViews|flagReportViewIds"
     android:canRetrieveWindowContent="true"
     android:canPerformGestures="true"
+    android:isAccessibilityTool="true"
     android:notificationTimeout="80"
-    android:description="@string/a11y_desc" />
+    android:description="@string/a11y_desc"
+    tools:targetApi="31" />
