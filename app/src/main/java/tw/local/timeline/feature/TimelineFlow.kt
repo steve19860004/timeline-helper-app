@@ -57,8 +57,16 @@ object TimelineFlow {
     const val DAILY_DEFAULT = 480
 
     private val WIDTH = arrayOf("最小寬度", "最小宽度", "最小幅寬", "Smallest width", "Minimum width")
-    private val STOP = arrayOf("強制停止", "強行停止", "强制停止", "强行停止", "Force stop")
-    private val OK = arrayOf("確定", "確認", "确定", "确认", "OK", "Force stop", "強制停止", "强行停止")
+    // 小米／HyperOS 的停止鈕常叫「結束運行」，沿用 0.25 小米版的字詞表
+    private val STOP = arrayOf(
+        "強制停止", "強行停止", "强制停止", "强行停止", "Force stop",
+        "結束運行", "结束运行", "結束執行", "结束执行", "強制結束", "强制结束",
+        "停止運行", "停止运行", "強制關閉", "强制关闭"
+    )
+    private val OK = arrayOf(
+        "確定", "確認", "确定", "确认", "OK", "Force stop",
+        "強制停止", "强行停止", "强制停止", "強行停止", "結束運行", "结束运行", "強制結束", "强制结束"
+    )
 
     private var svc: TimelineA11yService? = null
     private var registered = false
@@ -130,6 +138,7 @@ object TimelineFlow {
     fun onEvent(e: AccessibilityEvent) {
         // 小米：記錄有沒有收到設定頁事件，失敗時給診斷用
         if (step.startsWith("尋找") && "com.android.settings".contentEquals(e.packageName?.toString() ?: "")) sawEvent = true
+        if (stopStep()) stopEvent(e)
     }
 
     // ---------------- 寬度讀取 ----------------
@@ -289,6 +298,7 @@ object TimelineFlow {
     private fun appPage(pkg: String) {
         val s = svc ?: return
         target = pkg
+        lastTap = 0L; lastSrc = null; srcOk = 0; srcNull = 0
         targetLabel = s.packageManager.getApplicationLabel(s.packageManager.getApplicationInfo(pkg, 0)).toString()
         go("停止 $targetLabel")
         open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")))
@@ -388,10 +398,9 @@ object TimelineFlow {
             return
         }
 
-        val root = miWidthRoot(s.rootInActiveWindow) ?: return
+        val root = miWidthRoot(stopRoot(s)) ?: return
         if (miHandle(root)) return
-        val rootPkg = root.packageName ?: return
-        if (!settingsPkg.contentEquals(rootPkg)) return
+        if (!pkgOk(root)) return
 
         when {
             step.startsWith("尋找") -> {
@@ -424,20 +433,25 @@ object TimelineFlow {
                 }
             }
             step.startsWith("停止 ") -> {
-                if (word(root, targetLabel) == null) return
+                if (!hasLabel(root)) return
                 val btn = word(root, *STOP) ?: return
                 if (click(btn)) { go("確認停止 $targetLabel"); return }
-                if (btn.isEnabled) return
+                val enabled = if (mi()) btnEnabled(btn) else btn.isEnabled
+                if (enabled) {
+                    // 小米：按鈕點不動時改用模擬觸控
+                    if (mi() && tap(root)) go("確認停止 $targetLabel")
+                    return
+                }
                 // 按鈕灰掉：已經是停止狀態才算數
-                val stopped = (s.packageManager.getApplicationInfo(target, 0).flags and 0x200000) != 0
-                if (!stopped) throw IllegalStateException("$step：按鈕不可用，無法確認已停止")
-                nextApp()
+                if (stopped()) { nextApp(); return }
+                if (mi()) { if (waited()) nextApp(); return }
+                throw IllegalStateException("$step：按鈕不可用，無法確認已停止")
             }
             step.startsWith("確認停止 ") -> {
-                val dialog = find(root) { isButton1(it) } != null || word(root, "取消", "Cancel") != null
-                if (dialog && click(positive(root))) { go("離開確認視窗"); return }
+                if (hasDialog(root) && click(positive(root))) { go("離開確認視窗"); return }
+                if (mi() && miConfirm(root)) return
                 val btn = word(root, *STOP)
-                if (word(root, targetLabel) == null || btn == null || btn.isEnabled) return
+                if (!hasLabel(root) || btn == null || (if (mi()) btnEnabled(btn) else btn.isEnabled)) return
                 nextApp()
             }
             step == "離開確認視窗" -> {
@@ -578,6 +592,7 @@ object TimelineFlow {
 
     private fun miFailure(reason: String): String {
         val t = Prefs.str(K_TRACE)
+        if (mi() && stopStep()) return reason + stopDiag() + (if (t.isEmpty()) "" else "｜$t")
         if (!mi() || t.isEmpty()) return reason
         return if (step.startsWith("尋找") || step == MI_WAIT || step == MI_CONFIRM) "$reason｜$t" else reason
     }
@@ -649,4 +664,152 @@ object TimelineFlow {
         if (!accepted) { note("$where 手勢未獲接受"); fail("無法送出點按") }
         return true
     }
+
+    // ================= 小米停止流程（移植自 0.25 小米版 Stop） =================
+
+    private var lastSrc: AccessibilityNodeInfo? = null
+    private var srcOk = 0
+    private var srcNull = 0
+    private var pagePkg = ""
+    private var lastTap = 0L
+
+    /** 目前步驟已進行多久（毫秒） */
+    private fun age() = SystemClock.elapsedRealtime() - deadline + 35000
+
+    private fun stopStep() = step.startsWith("停止 ") || step.startsWith("確認停止 ") || step == "離開確認視窗"
+
+    private fun stopEvent(e: AccessibilityEvent) {
+        val src = runCatching { e.source }.getOrNull()
+        if (src == null) srcNull++ else { lastSrc = src; srcOk++ }
+    }
+
+    /** rootInActiveWindow 讀不到時，從最後一個事件來源往上找根節點 */
+    private fun stopRoot(s: TimelineA11yService): AccessibilityNodeInfo? {
+        s.rootInActiveWindow?.let { return it }
+        if (!stopStep()) return null
+        var n = lastSrc ?: return null
+        if (!runCatching { n.refresh() }.getOrDefault(false)) return null
+        repeat(60) { n = n.parent ?: return n }
+        return n
+    }
+
+    /** 接受系統設定、小米安全中心，或畫面上同時有 App 名稱與停止鈕的頁面 */
+    private fun pkgOk(root: AccessibilityNodeInfo): Boolean {
+        val p = root.packageName?.toString() ?: return false
+        if (p == settingsPkg) return true
+        if (!stopStep()) return false
+        if (p == "com.android.settings" || p == "com.miui.securitycenter" || p == pagePkg) return true
+        if (hasLabel(root) && word(root, *STOP) != null) { pagePkg = p; return true }
+        return false
+    }
+
+    private fun contains(root: AccessibilityNodeInfo?, text: String): AccessibilityNodeInfo? {
+        if (root == null || text.isEmpty()) return null
+        val q = ArrayDeque<AccessibilityNodeInfo>()
+        q.add(root)
+        var n = 0
+        while (q.isNotEmpty() && n < 600) {
+            n++
+            val x = q.removeFirst()
+            if (x.isVisibleToUser &&
+                (x.text?.toString()?.contains(text) == true || x.contentDescription?.toString()?.contains(text) == true)
+            ) return x
+            for (i in 0 until x.childCount) x.getChild(i)?.let { q.add(it) }
+        }
+        return null
+    }
+
+    private fun hasLabel(root: AccessibilityNodeInfo) = contains(root, targetLabel) != null
+
+    private fun hasDialog(root: AccessibilityNodeInfo) =
+        find(root) { isButton1(it) } != null || word(root, "取消", "Cancel") != null
+
+    /** 按鈕本身或可點的父層是否可用 */
+    private fun btnEnabled(b: AccessibilityNodeInfo): Boolean {
+        if (!b.isEnabled) return false
+        var n: AccessibilityNodeInfo? = b
+        while (n != null) {
+            if (n.isClickable) return n.isEnabled
+            n = n.parent
+        }
+        return true
+    }
+
+    private fun stopped(): Boolean = runCatching {
+        val s = svc ?: return false
+        (s.packageManager.getApplicationInfo(target, 0).flags and 0x200000) != 0
+    }.getOrDefault(false)
+
+    /** 用手勢點停止鈕（每 3 秒最多一次） */
+    private fun tap(root: AccessibilityNodeInfo): Boolean {
+        val s = svc ?: return false
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastTap < 3000) return false
+        val btn = word(root, *STOP) ?: return false
+        if (!btnEnabled(btn) || !hasLabel(root)) return false
+        val r = Rect()
+        btn.getBoundsInScreen(r)
+        if (r.isEmpty) return false
+        lastTap = now
+        val path = Path().apply { moveTo(r.exactCenterX(), r.exactCenterY()) }
+        val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 80)).build()
+        if (!s.dispatchGesture(g, null, null)) return false
+        note("已改用模擬觸控按停止鈕")
+        return true
+    }
+
+    /** 停止鈕持續灰掉超過 6 秒：視為 App 本來就沒在執行 */
+    private fun waited(): Boolean {
+        if (age() < 6000) return false
+        note("停止鈕持續不可按，視為未執行，略過")
+        return true
+    }
+
+    /** 確認視窗沒出現時的處理：已停止就下一步；4 秒後補點一次；7 秒還沒有就略過 */
+    private fun miConfirm(root: AccessibilityNodeInfo): Boolean {
+        val a = age()
+        if (a < 2000 || hasDialog(root)) return false
+        if (stopped()) { nextApp(); return true }
+        if (a >= 7000) {
+            note("沒有出現確認視窗，視為未在執行，略過")
+            nextApp()
+            return true
+        }
+        if (a >= 4000) tap(root)
+        return false
+    }
+
+    private fun texts(root: AccessibilityNodeInfo): String {
+        val out = LinkedHashSet<String>()
+        val q = ArrayDeque<AccessibilityNodeInfo>()
+        q.add(root)
+        var n = 0
+        while (q.isNotEmpty() && n < 500 && out.size < 18) {
+            n++
+            val x = q.removeFirst()
+            if (!x.isVisibleToUser) continue
+            val t = (x.text ?: x.contentDescription)?.toString()?.trim()
+            if (t != null) { if (t.isNotEmpty() && t.length <= 12) out.add(t) }
+            else for (i in 0 until x.childCount) x.getChild(i)?.let { q.add(it) }
+        }
+        return out.joinToString("、")
+    }
+
+    /** 失敗時附上的診斷：畫面屬於哪個 App、有沒有名稱與停止鈕、畫面文字 */
+    private fun stopDiag(): String = runCatching {
+        val s = svc ?: return ""
+        val sb = StringBuilder("｜畫面 ")
+        val r = s.rootInActiveWindow
+        if (r == null) sb.append("讀不到")
+        else {
+            val btn = word(r, *STOP)
+            sb.append(r.packageName).append("（預期 ").append(settingsPkg).append("）；名稱")
+                .append(if (hasLabel(r)) "有" else "無").append("；停止鈕")
+                .append(if (btn == null) "無" else if (btnEnabled(btn)) "可按" else "不可按")
+                .append("；文字 ").append(texts(r))
+        }
+        sb.append("｜可見視窗 ").append(runCatching { s.windows.size.toString() }.getOrDefault("?"))
+            .append("｜事件內容 有 ").append(srcOk).append(" / 無 ").append(srcNull)
+        sb.toString()
+    }.getOrDefault("")
 }
