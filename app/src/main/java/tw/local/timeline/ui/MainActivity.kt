@@ -152,6 +152,7 @@ class MainActivity : Activity() {
         autoCard(shz)
         if (!shz) keepCard()
         manualCard()
+        supportCard()
         aboutCard()
     }
 
@@ -254,6 +255,18 @@ class MainActivity : Activity() {
         hint("免 root。Shizuku 模式用 adb shell 權限直接下指令；無障礙模式自動操作設定頁。只操作系統設定頁，不讀取也不上傳個人內容。")
         hint("建議搭配 Shizuku-Next（開機自動啟動、保活）：github.com/rushiranpise/Shizuku-Next")
         hint("© 2026 steve19860004｜授權 GPLv3（本程式不提供任何擔保）")
+    }
+
+    private fun supportCard() = card {
+        title("☕ 支持開發・回報問題")
+        hint("本 App 永久免費、不鎖功能。大部分改進來自網友回報；覺得好用的話，歡迎請開發者喝杯咖啡，讓工具繼續更新。")
+        btn("☕ 支持開發（贊助）", primary = true) { openUrl("https://steve19860004.github.io/timeline-macrodroid-guide/support.html?app=timeline") }
+        btn("🐞 回報 bug") { openUrl("https://github.com/steve19860004/timeline-helper-app/issues/new?template=bug.yml") }
+        btn("💡 提功能建議") { openUrl("https://github.com/steve19860004/timeline-helper-app/issues/new?template=feature.yml") }
+    }
+    private fun openUrl(url: String) {
+        runCatching { startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
+            .onFailure { toast("找不到瀏覽器") }
     }
 
     // ---------- 動作 ----------
