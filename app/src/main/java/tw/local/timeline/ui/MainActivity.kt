@@ -3,6 +3,8 @@ package tw.local.timeline.ui
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.TimePickerDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Color
@@ -208,21 +210,74 @@ class MainActivity : Activity() {
         if (shz) hint("Shizuku 模式：開機後 Shizuku 已啟動才會執行，不需解鎖。建議用 Shizuku-Next 並開「開機自動啟動」，重開機後會自動啟動保活。")
         else hint("無障礙模式：開機解鎖後才會執行；搭配下方「開機保活」較穩。")
         val daily = toggle("每日自動執行", TimelineFlow.K_DAILY) { }
-        val m0 = Prefs.int(TimelineFlow.K_DAILY_MIN, TimelineFlow.DAILY_DEFAULT)
-        val timeBtn = btn(TimelineFlow.dailyLabel(m0)) { }
+        val times = TimelineFlow.dailyTimes()
         daily.setOnCheckedChangeListener { b, on ->
-            if (on && !shz && Prefs.int(TimelineFlow.K_WIDTH, -1) <= 0) { b.isChecked = false; toast("請先記下並保存原始寬度") }
-            else { TimelineFlow.setDaily(on, Prefs.int(TimelineFlow.K_DAILY_MIN, TimelineFlow.DAILY_DEFAULT)); TimelineShizuku.scheduleDaily(this@MainActivity) }
+            if (on && !shz && Prefs.int(TimelineFlow.K_WIDTH, -1) <= 0) {
+                b.isChecked = false
+                toast("請先記下並保存原始寬度")
+            } else {
+                TimelineFlow.saveDailyTimes(on, TimelineFlow.dailyTimes())
+                TimelineShizuku.scheduleDaily(this@MainActivity)
+            }
         }
-        timeBtn.setOnClickListener {
-            val m = Prefs.int(TimelineFlow.K_DAILY_MIN, TimelineFlow.DAILY_DEFAULT)
-            TimePickerDialog(this@MainActivity, { _, hh, mm ->
-                val v = hh * 60 + mm; TimelineFlow.setDaily(daily.isChecked, v); TimelineShizuku.scheduleDaily(this@MainActivity); timeBtn.text = TimelineFlow.dailyLabel(v)
-            }, m / 60, m % 60, true).show()
+        times.forEachIndexed { idx, m ->
+            val row = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val slotBtn = Button(this@MainActivity).apply {
+                text = "時段 ${idx + 1}　${TimelineFlow.formatMin(m)}"
+                isAllCaps = false; textSize = 14f; gravity = Gravity.CENTER; setTextColor(tMain)
+                background = round(if (dark) Color.parseColor("#353535") else Color.parseColor("#E9EDF2"), 10)
+                setPadding(dp(12), dp(10), dp(12), dp(10)); minHeight = dp(44); stateListAnimator = null
+                setOnClickListener {
+                    TimePickerDialog(this@MainActivity, { _, hh, mm ->
+                        val updated = TimelineFlow.dailyTimes().toMutableList()
+                        if (idx < updated.size) updated[idx] = hh * 60 + mm
+                        TimelineFlow.saveDailyTimes(daily.isChecked, updated)
+                        TimelineShizuku.scheduleDaily(this@MainActivity)
+                        render()
+                    }, m / 60, m % 60, true).show()
+                }
+            }
+            row.addView(slotBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            if (times.size > 1) {
+                val delBtn = Button(this@MainActivity).apply {
+                    text = "✕"; isAllCaps = false; textSize = 14f; setTextColor(bad)
+                    background = round(if (dark) Color.parseColor("#353535") else Color.parseColor("#E9EDF2"), 10)
+                    setPadding(dp(10), dp(10), dp(10), dp(10)); minHeight = dp(44); stateListAnimator = null
+                    setOnClickListener {
+                        val updated = TimelineFlow.dailyTimes().toMutableList()
+                        if (idx < updated.size && updated.size > 1) {
+                            updated.removeAt(idx)
+                            TimelineFlow.saveDailyTimes(daily.isChecked, updated)
+                            TimelineShizuku.scheduleDaily(this@MainActivity)
+                            render()
+                        }
+                    }
+                }
+                row.addView(delBtn, LinearLayout.LayoutParams(dp(48), ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(6) })
+            }
+            addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(5); bottomMargin = dp(5)
+            })
         }
-        hint(if (shz) "依手機當地時間執行，熄屏也會跑。請避開導航時段。" else "依當地時間執行；鎖屏或熄屏時會等亮屏解鎖後再跑。請避開導航時段。")
+        if (times.size < TimelineFlow.MAX_DAILY_SLOTS) {
+            btn("＋ 新增執行時段（目前 ${times.size}/${TimelineFlow.MAX_DAILY_SLOTS}）") {
+                val defMin = if (times.contains(20 * 60)) 12 * 60 else 20 * 60
+                TimePickerDialog(this@MainActivity, { _, hh, mm ->
+                    val updated = TimelineFlow.dailyTimes().toMutableList()
+                    updated.add(hh * 60 + mm)
+                    TimelineFlow.saveDailyTimes(daily.isChecked, updated)
+                    TimelineShizuku.scheduleDaily(this@MainActivity)
+                    render()
+                }, defMin / 60, defMin % 60, true).show()
+            }
+        }
+        hint(if (shz) "依手機當地時間執行，熄屏也會跑，可自訂多個時段。請避開導航時段。" else "依當地時間執行，可自訂多個時段；鎖屏或熄屏時會等亮屏解鎖後再跑。請避開導航時段。")
         txt("狀態", bold = true)
         statusTv = txt(Prefs.str(TimelineFlow.K_STATUS, "尚未執行"), 13f, color = tSub)
+        txt("上次成功：${TimelineFlow.lastSuccessText()}", 12.5f, color = tSub)
     }
 
     private fun keepCard() = card {
@@ -261,12 +316,44 @@ class MainActivity : Activity() {
         title("☕ 支持開發・回報問題")
         hint("本 App 永久免費、不鎖功能。大部分改進來自網友回報；覺得好用的話，歡迎請開發者喝杯咖啡，讓工具繼續更新。")
         btn("☕ 支持開發（贊助）", primary = true) { openUrl("https://steve19860004.github.io/timeline-macrodroid-guide/support.html?app=timeline") }
+        btn("📋 複製裝置與診斷資訊") { copyDiagnostics() }
         btn("🐞 回報 bug") { openUrl("https://github.com/steve19860004/timeline-helper-app/issues/new?template=bug.yml") }
         btn("💡 提功能建議") { openUrl("https://github.com/steve19860004/timeline-helper-app/issues/new?template=feature.yml") }
     }
     private fun openUrl(url: String) {
         runCatching { startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
             .onFailure { toast("找不到瀏覽器") }
+    }
+
+    private fun copyDiagnostics() {
+        toast("正在整理診斷資訊…")
+        App.bg {
+            val ver = runCatching {
+                val pi = packageManager.getPackageInfo(packageName, 0)
+                "${pi.versionName} (${pi.longVersionCode})"
+            }.getOrDefault("?")
+            val report = buildString {
+                appendLine("=== 時間軸助手 診斷資訊 ===")
+                appendLine("App 版本：$ver")
+                appendLine("機型：${Build.MANUFACTURER} ${Build.MODEL}")
+                appendLine("Android：${Build.VERSION.RELEASE}（SDK ${Build.VERSION.SDK_INT}）")
+                appendLine("執行模式：${if (TimelineShizuku.isMode()) "Shizuku" else "無障礙"}")
+                appendLine(Shell.statusText())
+                appendLine("顯示輸出：${TimelineShizuku.rawDisplayDiag()}")
+                appendLine("權限：無障礙=${Perms.a11y(this@MainActivity)}｜安全設定=${Perms.writeSecure(this@MainActivity)}｜開機保活=${Prefs.bool(Keep.K_KEEP)}")
+                appendLine("排程：開機=${Prefs.bool(TimelineFlow.K_AUTO)}｜每日=${Prefs.bool(TimelineFlow.K_DAILY)}｜${TimelineFlow.dailySummary()}")
+                appendLine("狀態：${Prefs.str(TimelineFlow.K_STATUS, "尚未執行")}")
+                appendLine("上次成功：${TimelineFlow.lastSuccessText()}")
+            }.trim()
+            App.ui {
+                runCatching {
+                    val cm = getSystemService(ClipboardManager::class.java)
+                    cm?.setPrimaryClip(ClipData.newPlainText("TimelineHelper 診斷資訊", report))
+                }
+                toast("已複製診斷資訊，可直接貼到 GitHub 回報")
+                showText("裝置與診斷資訊（已複製）", report)
+            }
+        }
     }
 
     // ---------- 動作 ----------
