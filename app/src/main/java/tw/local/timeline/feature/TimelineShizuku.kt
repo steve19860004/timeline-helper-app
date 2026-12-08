@@ -28,6 +28,7 @@ object TimelineShizuku {
     const val K_HOLD = "tl_sh_hold"        // 停止後在 640 dp 停留秒數
     private const val K_SAVED = "rt_tl_sh_saved"     // 執行前的 override density，"reset" = 原本沒有 override
     private const val K_ATTEMPT = "rt_tl_sh_attempt"
+    private const val ALARM_REQ_BASE = 41
 
     private const val MAP = "com.google.android.apps.maps"
     private const val GMS = "com.google.android.gms"
@@ -42,7 +43,7 @@ object TimelineShizuku {
     private data class Disp(val physical: Int, val override: Int?, val shortPx: Int)
 
     /** 最近一次讀取失敗時的原始輸出，顯示給使用者診斷 */
-    private var lastRaw = ""
+    @Volatile private var lastRaw = ""
 
     private fun read(): Disp? {
         val dr = Shell.exec("wm density")
@@ -66,6 +67,13 @@ object TimelineShizuku {
         val d = read() ?: return "讀不到顯示設定：$lastRaw"
         return "目前最小寬度約 ${swOf(d)} dp（density ${d.override ?: d.physical}" +
             (if (d.override != null) "，已自訂；原廠 ${d.physical}" else "，原廠值") + "）"
+    }
+
+    /** 給一鍵診斷使用：背景執行緒呼叫 */
+    fun rawDisplayDiag(): String {
+        if (!Shell.ready()) return "Shizuku 未授權或未啟動"
+        read()
+        return lastRaw.ifBlank { "無輸出" }
     }
 
     fun hasPending() = Prefs.has(K_SAVED)
@@ -106,7 +114,7 @@ object TimelineShizuku {
             Thread.sleep(hold * 1000L)
             val r = restore()
             val result = if (r.isEmpty()) "已完成停止流程，畫面已還原至原始寬度。" else r
-            if (r.isEmpty()) Prefs.put(TimelineFlow.K_TESTED, true)
+            if (r.isEmpty()) TimelineFlow.recordSuccess("Shizuku")
             msg(result)
             return result
         } catch (e: Exception) {
@@ -151,19 +159,29 @@ object TimelineShizuku {
         }
     }
 
-    /** 每日排程：用 AlarmManager 定時喚醒（不需無障礙） */
+    private fun alarmIntent(ctx: Context, slot: Int, minute: Int): PendingIntent =
+        PendingIntent.getBroadcast(
+            ctx,
+            ALARM_REQ_BASE + slot,
+            Intent(ctx, DailyReceiver::class.java).putExtra("slot", slot).putExtra("minute", minute),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+    /** 每日多時段排程：用 AlarmManager 定時喚醒（不需無障礙） */
     fun scheduleDaily(ctx: Context) {
         val am = ctx.getSystemService(AlarmManager::class.java)
-        val pi = PendingIntent.getBroadcast(
-            ctx, 41, Intent(ctx, DailyReceiver::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        am.cancel(pi)
+        for (slot in 0 until TimelineFlow.MAX_DAILY_SLOTS) {
+            am.cancel(alarmIntent(ctx, slot, 0))
+        }
         if (!isMode() || !Prefs.bool(TimelineFlow.K_DAILY)) return
-        val m = Prefs.int(TimelineFlow.K_DAILY_MIN, TimelineFlow.DAILY_DEFAULT)
-        var t = LocalDateTime.now().withHour(m / 60).withMinute(m % 60).withSecond(0).withNano(0)
-        if (!t.isAfter(LocalDateTime.now())) t = t.plusDays(1)
-        val at = t.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+        val now = LocalDateTime.now()
+        val zone = ZoneId.systemDefault()
+        TimelineFlow.dailyTimes().forEachIndexed { idx, m ->
+            var t = now.withHour(m / 60).withMinute(m % 60).withSecond(0).withNano(0)
+            if (!t.isAfter(now)) t = t.plusDays(1)
+            val at = t.atZone(zone).toInstant().toEpochMilli()
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, alarmIntent(ctx, idx, m))
+        }
     }
 
     class DailyReceiver : BroadcastReceiver() {
