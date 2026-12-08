@@ -26,7 +26,10 @@ import tw.local.timeline.App
 import tw.local.timeline.core.TimelineA11yService
 import tw.local.timeline.core.Prefs
 import tw.local.timeline.ui.MainActivity
+import java.time.Instant
 import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.regex.Pattern
 import kotlin.math.abs
@@ -48,12 +51,17 @@ object TimelineFlow {
     const val K_TESTED = "tl_tested"
     const val K_DAILY = "tl_daily_enabled"
     const val K_DAILY_MIN = "tl_daily_minute"
+    const val K_DAILY_TIMES = "tl_daily_minutes"
+    const val MAX_DAILY_SLOTS = 6
     // 執行期狀態（不備份）
     private const val K_PENDING = "rt_tl_pending"
     private const val K_ATTEMPT = "rt_tl_attempt"
     const val K_STATUS = "rt_tl_status"
     private const val K_TRACE = "rt_tl_mitrace"
     private const val K_DAILY_DAY = "rt_tl_daily_day"
+    private const val K_DAILY_DAYS = "rt_tl_daily_days"
+    private const val K_LAST_OK_MS = "rt_tl_last_ok_ms"
+    private const val K_LAST_OK_MODE = "rt_tl_last_ok_mode"
     const val DAILY_DEFAULT = 480
 
     private val WIDTH = arrayOf("最小寬度", "最小宽度", "最小幅寬", "Smallest width", "Minimum width")
@@ -65,7 +73,7 @@ object TimelineFlow {
     )
     private val OK = arrayOf(
         "確定", "確認", "确定", "确认", "OK", "Force stop",
-        "強制停止", "强行停止", "强制停止", "強行停止", "結束運行", "结束运行", "強制結束", "强制结束"
+        "強制停止", "強行停止", "强制停止", "强行停止", "結束運行", "结束运行", "強制結束", "强制结束"
     )
 
     private var svc: TimelineA11yService? = null
@@ -242,22 +250,98 @@ object TimelineFlow {
         return if (today <= day) today == day && minuteOf(t) >= m else true
     }
 
-    fun setDaily(enabled: Boolean, minute: Int) {
-        Prefs.put(K_DAILY, enabled)
-        Prefs.put(K_DAILY_MIN, minute)
-        Prefs.put(K_DAILY_DAY, firstDay(LocalDateTime.now(), minute))
+    fun formatMin(m: Int) = String.format(Locale.TAIWAN, "%02d:%02d", m / 60, m % 60)
+
+    fun dailyTimes(): List<Int> {
+        val raw = Prefs.str(K_DAILY_TIMES)
+        if (raw.isNotBlank()) {
+            val parsed = raw.split(',').mapNotNull { it.trim().toIntOrNull() }
+                .filter { it in 0..1439 }.distinct().sorted().take(MAX_DAILY_SLOTS)
+            if (parsed.isNotEmpty()) return parsed
+        }
+        return listOf(Prefs.int(K_DAILY_MIN, DAILY_DEFAULT).coerceIn(0, 1439))
     }
 
-    fun dailyLabel(m: Int) = String.format(Locale.TAIWAN, "每日執行時間　%02d:%02d", m / 60, m % 60)
+    private fun parseDaysMap(): MutableMap<Int, Long> {
+        val map = linkedMapOf<Int, Long>()
+        val raw = Prefs.str(K_DAILY_DAYS)
+        if (raw.isNotBlank()) {
+            raw.split(';').forEach { entry ->
+                val parts = entry.split('=')
+                if (parts.size == 2) {
+                    val m = parts[0].toIntOrNull()
+                    val d = parts[1].toLongOrNull()
+                    if (m != null && d != null) map[m] = d
+                }
+            }
+        } else if (Prefs.has(K_DAILY_DAY)) {
+            map[Prefs.int(K_DAILY_MIN, DAILY_DEFAULT)] = Prefs.long(K_DAILY_DAY, Long.MAX_VALUE)
+        }
+        return map
+    }
+
+    private fun saveDaysMap(map: Map<Int, Long>, sync: Boolean = false): Boolean {
+        val encoded = map.entries.joinToString(";") { "${it.key}=${it.value}" }
+        return if (sync) Prefs.putNowStr(K_DAILY_DAYS, encoded)
+        else { Prefs.put(K_DAILY_DAYS, encoded); true }
+    }
+
+    fun saveDailyTimes(enabled: Boolean, times: List<Int>) {
+        val wasEnabled = Prefs.bool(K_DAILY)
+        val clean = times.map { it.coerceIn(0, 1439) }.distinct().sorted().take(MAX_DAILY_SLOTS)
+            .ifEmpty { listOf(DAILY_DEFAULT) }
+        val now = LocalDateTime.now()
+        val oldMap = parseDaysMap()
+        val nextMap = linkedMapOf<Int, Long>()
+        clean.forEach { m ->
+            nextMap[m] = if (wasEnabled && enabled && oldMap.containsKey(m)) oldMap.getValue(m) else firstDay(now, m)
+        }
+        Prefs.put(K_DAILY, enabled)
+        Prefs.put(K_DAILY_MIN, clean.first())
+        Prefs.put(K_DAILY_TIMES, clean.joinToString(","))
+        Prefs.put(K_DAILY_DAY, nextMap.values.first())
+        saveDaysMap(nextMap)
+    }
+
+    fun setDaily(enabled: Boolean, minute: Int) = saveDailyTimes(enabled, listOf(minute))
+
+    fun dailyLabel(m: Int) = "每日執行時間　" + formatMin(m)
+
+    fun dailySummary(): String {
+        val times = dailyTimes()
+        return "${times.size} 個時段（${times.joinToString("、") { formatMin(it) }}）"
+    }
+
+    fun recordSuccess(mode: String) {
+        Prefs.put(K_TESTED, true)
+        Prefs.put(K_LAST_OK_MS, System.currentTimeMillis())
+        Prefs.put(K_LAST_OK_MODE, mode)
+    }
+
+    fun lastSuccessText(): String {
+        val ms = Prefs.long(K_LAST_OK_MS, 0L)
+        if (ms <= 0L) return "尚無成功紀錄"
+        val dt = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).toLocalDateTime()
+        val ts = dt.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.TAIWAN))
+        val mode = Prefs.str(K_LAST_OK_MODE)
+        return if (mode.isNotBlank()) "$ts（$mode）" else ts
+    }
 
     private fun dailyCheck(): Boolean {
         val s = svc ?: return false
         if (TimelineShizuku.isMode()) return false
         if (!Prefs.bool(K_DAILY) || step.isNotEmpty() || hasPending()) return false
         val now = LocalDateTime.now()
-        if (!due(now, Prefs.long(K_DAILY_DAY, Long.MAX_VALUE), Prefs.int(K_DAILY_MIN, DAILY_DEFAULT))) return false
+        val times = dailyTimes()
+        val days = parseDaysMap()
+        val dueMin = times.firstOrNull { m ->
+            val d = days[m] ?: firstDay(now, m).also { days[m] = it }
+            due(now, d, m)
+        } ?: return false
         if (!s.getSystemService(PowerManager::class.java).isInteractive || !unlocked(s)) return false
-        if (!Prefs.putNow(K_DAILY_DAY, now.toLocalDate().toEpochDay() + 1)) return false
+        days[dueMin] = now.toLocalDate().toEpochDay() + 1
+        if (!saveDaysMap(days, sync = true)) return false
+        Prefs.putNow(K_DAILY_DAY, days.values.minOrNull() ?: (now.toLocalDate().toEpochDay() + 1))
         begin(false)
         return true
     }
@@ -388,7 +472,7 @@ object TimelineFlow {
         if (step == "檢查還原") {
             if (sw() == pend) {
                 Prefs.removeNow(K_PENDING)
-                if (error.isEmpty() && !restoreOnly) Prefs.put(K_TESTED, true)
+                if (error.isEmpty() && !restoreOnly) recordSuccess("無障礙")
                 done(if (error.isEmpty()) (if (restoreOnly) "畫面已還原" else "已完成停止流程，畫面已還原至原始寬度。") else "$error。畫面已還原")
             }
             return
@@ -484,7 +568,7 @@ object TimelineFlow {
 
     private fun label(cs: CharSequence?): Boolean {
         if (cs == null) return false
-        val t = cs.toString().replace(' ', ' ').replace("​", "").trim()
+        val t = cs.toString().replace('\u00A0', ' ').replace("\u200B", "").trim()
         if (LABEL.matcher(t).matches()) return true
         return t.split(Regex("[\\r\\n,，;；]+")).any { LABEL.matcher(it.trim()).matches() }
     }
