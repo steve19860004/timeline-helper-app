@@ -47,6 +47,27 @@ object GmsTimeline {
         return out.distinctBy { it.activity.className }
     }
 
+    private val actRe = Regex("semanticlocationhistory|timeline|locationhistory|odlh", RegexOption.IGNORE_CASE)
+
+    /** Play 服務裡所有名稱跟時間軸有關的頁面（exported=可以從外部打開） */
+    fun activities(ctx: Context): List<Pair<String, Boolean>> = runCatching {
+        @Suppress("DEPRECATION")
+        val pi = ctx.packageManager.getPackageInfo(GMS, PackageManager.GET_ACTIVITIES or PackageManager.MATCH_DISABLED_COMPONENTS)
+        (pi.activities ?: emptyArray()).filter { actRe.containsMatchIn(it.name) }.map { it.name to it.exported }
+    }.getOrDefault(emptyList())
+
+    /** 可以試著打開的候選頁：先放系統設定注入的時間軸頁，再放 Play 服務裡名稱相關、可外部開啟的頁面 */
+    fun candidates(ctx: Context): List<Entry> {
+        val out = ArrayList<Entry>()
+        out += entries(ctx).filter { it.isTimeline }
+        for ((name, exported) in activities(ctx)) {
+            if (!exported) continue
+            val short = name.removePrefix("$GMS.").replace("semanticlocationhistory", "時間軸")
+            out += Entry(short, ComponentName(GMS, name))
+        }
+        return out.distinctBy { it.activity.className }
+    }
+
     fun open(ctx: Context, e: Entry): Boolean = runCatching {
         ctx.startActivity(Intent().setComponent(e.activity).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }.isSuccess

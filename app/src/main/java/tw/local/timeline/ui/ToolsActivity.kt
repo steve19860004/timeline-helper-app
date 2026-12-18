@@ -238,19 +238,18 @@ class ToolsActivity : Activity() {
 
     // ---------- 匯出頁 ----------
     private fun openExportPage() {
-        val all = GmsTimeline.entries(this)
-        val tl = all.filter { it.isTimeline }
-        when {
-            tl.size == 1 && GmsTimeline.open(this, tl[0]) -> toast("點「匯出時間軸資料」，存好後回來按「選擇 Timeline.json 匯入」")
-            all.isNotEmpty() -> {
-                val list = tl.ifEmpty { all }
-                AlertDialog.Builder(this).setTitle("選「時間軸」那一項")
-                    .setItems(list.map { it.title }.toTypedArray()) { _, w ->
-                        if (!GmsTimeline.open(this, list[w])) exportFallback()
-                    }.setNegativeButton("取消", null).show()
+        val tl = GmsTimeline.entries(this).filter { it.isTimeline }
+        if (tl.size == 1 && GmsTimeline.open(this, tl[0])) { toast("點「匯出時間軸資料」，存好後回來按「選擇 Timeline.json 匯入」"); return }
+        val list = GmsTimeline.candidates(this)
+        if (list.isEmpty()) { exportFallback(); return }
+        AlertDialog.Builder(this).setTitle("逐一試試看（陸版找不到時用）")
+            .setMessage(null)
+            .setItems(list.mapIndexed { i, e -> "${i + 1}. ${e.title}" }.toTypedArray()) { _, w ->
+                if (GmsTimeline.open(this, list[w])) toast("有看到「匯出時間軸資料」就是這頁；沒有的話回來試下一個")
+                else toast("第 ${w + 1} 個打不開，試下一個")
             }
-            else -> exportFallback()
-        }
+            .setNeutralButton("都不行") { _, _ -> exportFallback() }
+            .setNegativeButton("取消", null).show()
     }
 
     private fun exportFallback() {

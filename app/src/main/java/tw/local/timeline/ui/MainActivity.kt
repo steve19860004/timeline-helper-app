@@ -352,6 +352,7 @@ class MainActivity : Activity() {
                 appendLine("狀態：${Prefs.str(TimelineFlow.K_STATUS, "尚未執行")}")
                 appendLine("上次成功：${TimelineFlow.lastSuccessText()}")
                 appendLine("Play 服務位置頁：" + tw.local.timeline.core.GmsTimeline.entries(this@MainActivity).joinToString("、") { "${it.title}(${it.activity.className.substringAfterLast('.')})" }.ifEmpty { "無" })
+                appendLine("Play 服務時間軸頁：" + tw.local.timeline.core.GmsTimeline.activities(this@MainActivity).joinToString("、") { (n, e) -> n.substringAfterLast("gms.") + if (e) "" else "(鎖)" }.ifEmpty { "無" })
             }.trim()
             App.ui {
                 runCatching {
