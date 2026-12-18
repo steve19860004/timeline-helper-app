@@ -153,6 +153,7 @@ class MainActivity : Activity() {
         if (shz) shizukuCard() else a11yCard()
         autoCard(shz)
         if (!shz) keepCard()
+        reviewCard()
         manualCard()
         supportCard()
         aboutCard()
@@ -291,6 +292,12 @@ class MainActivity : Activity() {
             val log = Keep.log(this@MainActivity)
             if (log.isNotEmpty()) { txt("保活紀錄", bold = true); txt(log, 12f, color = tSub) }
         }
+    }
+
+    private fun reviewCard() = card {
+        title("🌍 時間軸回顧（新功能）")
+        hint("匯入時間軸匯出檔，用 Google 地球 3D 看路線、用街景重走某一天、匯出 GPX、那年今日、最常去的地方。")
+        btn("打開時間軸回顧", true) { startActivity(android.content.Intent(this@MainActivity, ToolsActivity::class.java)) }
     }
 
     private fun manualCard() = card {
