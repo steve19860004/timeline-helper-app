@@ -161,6 +161,7 @@ class ToolsActivity : Activity() {
             hint("1. 按下面「開啟匯出時間軸頁面」→ 點「匯出時間軸資料」→「繼續」→ 存到「下載」資料夾（檔名 Timeline.json）。\n2. 回到這裡按「選擇 Timeline.json 匯入」，選剛剛存的檔案。")
             btn("開啟匯出時間軸頁面", primary = true) { openExportPage() }
             hint("陸版 vivo／小米的「設定 → 位置」裡沒有時間軸選項，這顆按鈕會直接從 Google Play 服務把那一頁叫出來。\niPhone 匯出的 location-history.json、舊版 Takeout 的 Records.json 也可以匯入。")
+        }
         btn(if (has) "重新匯入（換成新的檔案）" else "選擇 Timeline.json 匯入", primary = !has) { pickFile() }
         if (has) btn("開啟匯出時間軸頁面（匯出最新資料）") { openExportPage() }
         if (has) btn("清除已匯入的資料") {
