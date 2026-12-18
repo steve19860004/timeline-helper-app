@@ -25,6 +25,7 @@ import android.widget.TextView
 import android.widget.Toast
 import tw.local.timeline.App
 import tw.local.timeline.core.ExportProvider
+import tw.local.timeline.core.GmsTimeline
 import tw.local.timeline.core.Prefs
 import tw.local.timeline.feature.StreetWalk
 import tw.local.timeline.feature.TimelineData
@@ -156,11 +157,12 @@ class ToolsActivity : Activity() {
             txt("已匯入：${s.first} ～ ${s.last}", bold = true)
             hint("共 ${s.days} 天｜停留 ${s.visits} 筆｜軌跡點 ${s.points} 個｜匯入於 ${Prefs.str(K_IMPORTED, "?")}")
         } else {
-            txt("先從手機匯出時間軸檔案，再匯入這裡：", 13.5f)
-            hint("Android：手機「設定」→ 位置 → 定位服務 → 時間軸 →「匯出時間軸資料」→ 存成 Timeline.json\n（各廠牌選單名稱可能略有不同；vivo／小米可在設定裡搜尋「時間軸」）\niPhone 匯出的 location-history.json、舊版 Takeout 的 Records.json 也可以。")
-            btn("開啟手機的位置設定") { runCatching { startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }.onFailure { toast("請手動到設定 → 位置") } }
-        }
+            txt("兩個步驟：先匯出、再匯入", 13.5f, bold = true)
+            hint("1. 按下面「開啟匯出時間軸頁面」→ 點「匯出時間軸資料」→「繼續」→ 存到「下載」資料夾（檔名 Timeline.json）。\n2. 回到這裡按「選擇 Timeline.json 匯入」，選剛剛存的檔案。")
+            btn("開啟匯出時間軸頁面", primary = true) { openExportPage() }
+            hint("陸版 vivo／小米的「設定 → 位置」裡沒有時間軸選項，這顆按鈕會直接從 Google Play 服務把那一頁叫出來。\niPhone 匯出的 location-history.json、舊版 Takeout 的 Records.json 也可以匯入。")
         btn(if (has) "重新匯入（換成新的檔案）" else "選擇 Timeline.json 匯入", primary = !has) { pickFile() }
+        if (has) btn("開啟匯出時間軸頁面（匯出最新資料）") { openExportPage() }
         if (has) btn("清除已匯入的資料") {
             AlertDialog.Builder(this@ToolsActivity).setMessage("要清除 App 裡的時間軸資料嗎？（不會動到 Google 地圖本身的時間軸）")
                 .setNegativeButton("取消", null).setPositiveButton("清除") { _, _ -> TimelineData.clear(cacheFile); StreetWalk.stop(this@ToolsActivity); render() }.show()
@@ -231,6 +233,34 @@ class ToolsActivity : Activity() {
             "・電腦版 Google Earth Pro（免費）效果最好：把 KML 傳到電腦打開，\n　① 左側雙擊「✈ 沿途飛覽」→ 鏡頭沿著路線 3D 飛一遍；\n　② 勾選「▶ 時間動畫軌跡」→ 上方出現時間滑桿，按播放看你一天怎麼移動。\n" +
             "・沒有裝 Google 地球？")
         btn("到 Play 商店安裝 Google 地球") { openMaps("market://details?id=$GEARTH", fallback = "https://play.google.com/store/apps/details?id=$GEARTH") }
+    }
+
+    // ---------- 匯出頁 ----------
+    private fun openExportPage() {
+        val all = GmsTimeline.entries(this)
+        val tl = all.filter { it.isTimeline }
+        when {
+            tl.size == 1 && GmsTimeline.open(this, tl[0]) -> toast("點「匯出時間軸資料」，存好後回來按「選擇 Timeline.json 匯入」")
+            all.isNotEmpty() -> {
+                val list = tl.ifEmpty { all }
+                AlertDialog.Builder(this).setTitle("選「時間軸」那一項")
+                    .setItems(list.map { it.title }.toTypedArray()) { _, w ->
+                        if (!GmsTimeline.open(this, list[w])) exportFallback()
+                    }.setNegativeButton("取消", null).show()
+            }
+            else -> exportFallback()
+        }
+    }
+
+    private fun exportFallback() {
+        AlertDialog.Builder(this).setTitle("沒辦法直接打開")
+            .setMessage("這支手機的 Google Play 服務沒有提供時間軸頁面，可以試試：\n\n" +
+                "・開啟 Google 設定 → 位置資訊 → 時間軸 → 匯出時間軸資料\n" +
+                "・或在手機設定裡搜尋「時間軸」\n\n" +
+                "都找不到的話，請按主畫面「📋 複製裝置與診斷資訊」回報機型給我們。")
+            .setNegativeButton("關閉", null)
+            .setPositiveButton("開啟 Google 設定") { _, _ -> if (!GmsTimeline.openGoogleSettings(this)) toast("這支手機沒有 Google 設定入口") }
+            .show()
     }
 
     // ---------- 匯入 ----------
