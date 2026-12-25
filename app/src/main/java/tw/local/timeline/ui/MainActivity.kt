@@ -27,7 +27,8 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import tw.local.timeline.App
-import tw.local.timeline.core.Keep
+import tw.local.blackbox.BlackBox
+import tw.local.blackbox.Guard
 import tw.local.timeline.core.Perms
 import tw.local.timeline.core.Prefs
 import tw.local.timeline.core.Shell
@@ -71,7 +72,6 @@ class MainActivity : Activity() {
         scroll.addView(box)
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
-        Keep.schedule(this)
         TimelineShizuku.scheduleDaily(this)
     }
 
@@ -209,7 +209,7 @@ class MainActivity : Activity() {
             else Prefs.put(TimelineFlow.K_AUTO, on)
         }
         if (shz) hint("Shizuku 模式：開機後 Shizuku 已啟動才會執行，不需解鎖。建議用 Shizuku-Next 並開「開機自動啟動」，重開機後會自動啟動保活。")
-        else hint("無障礙模式：開機解鎖後才會執行；搭配下方「開機保活」較穩。")
+        else hint("無障礙模式：開機解鎖後才會執行；搭配下方「自動恢復」較穩。")
         val daily = toggle("每日自動執行", TimelineFlow.K_DAILY) { }
         val times = TimelineFlow.dailyTimes()
         daily.setOnCheckedChangeListener { b, on ->
@@ -282,16 +282,12 @@ class MainActivity : Activity() {
     }
 
     private fun keepCard() = card {
-        title("開機保活（OPPO／vivo 重開機後無障礙被關）")
-        hint("用「寫入安全設定」每 15 分鐘檢查一次，無障礙被系統關掉就自動重新開回來。需先授權寫入安全設定。")
-        if (!Keep.ok(this@MainActivity)) {
-            status("寫入安全設定", false) { grantViaShizuku() }
-            if (Shell.ready()) btn("一鍵用 Shizuku 授權") { grantViaShizuku() }
-        } else {
-            toggle("啟用開機保活", Keep.K_KEEP) { on -> Prefs.put(Keep.K_KEEP, on); Keep.schedule(this@MainActivity); toast(if (on) "已啟用" else "已關閉"); render() }
-            val log = Keep.log(this@MainActivity)
-            if (log.isNotEmpty()) { txt("保活紀錄", bold = true); txt(log, 12f, color = tSub) }
-        }
+        title("🛟 自動恢復・黑盒子（隔天失效請開這個）")
+        val on = Guard.enabled(this@MainActivity)
+        hint("開機後和每 15 分鐘檢查一次，無障礙被系統關掉就自動打開；被強制停止時，由其他也打開自動恢復的 App 叫醒。黑盒子會記下什麼時候、為什麼被關掉。")
+        txt("自動恢復：" + (if (on) "開著 ✓" else "關著"), bold = true)
+        status("寫入安全設定（自動恢復需要）", Perms.writeSecure(this@MainActivity)) { grantViaShizuku() }
+        btn(if (on) "打開黑盒子紀錄" else "去打開自動恢復", primary = !on) { BlackBox.open(this@MainActivity) }
     }
 
     private fun reviewCard() = card {
@@ -347,7 +343,7 @@ class MainActivity : Activity() {
                 appendLine("執行模式：${if (TimelineShizuku.isMode()) "Shizuku" else "無障礙"}")
                 appendLine(Shell.statusText())
                 appendLine("顯示輸出：${TimelineShizuku.rawDisplayDiag()}")
-                appendLine("權限：無障礙=${Perms.a11y(this@MainActivity)}｜安全設定=${Perms.writeSecure(this@MainActivity)}｜開機保活=${Prefs.bool(Keep.K_KEEP)}")
+                appendLine("權限：無障礙=${Perms.a11y(this@MainActivity)}｜安全設定=${Perms.writeSecure(this@MainActivity)}｜自動恢復=${Guard.enabled(this@MainActivity)}")
                 appendLine("排程：開機=${Prefs.bool(TimelineFlow.K_AUTO)}｜每日=${Prefs.bool(TimelineFlow.K_DAILY)}｜${TimelineFlow.dailySummary()}")
                 appendLine("狀態：${Prefs.str(TimelineFlow.K_STATUS, "尚未執行")}")
                 appendLine("上次成功：${TimelineFlow.lastSuccessText()}")

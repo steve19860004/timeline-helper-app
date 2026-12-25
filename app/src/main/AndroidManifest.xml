@@ -17,6 +17,8 @@
         <package android:name="com.google.earth" />
     </queries>
 
+    <!-- 自動恢復用：開機恢復、重新打開無障礙（要另外授權）、提醒、省電不限制 -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <application
         android:name=".App"
         android:allowBackup="false"
@@ -58,13 +60,6 @@
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/a11y_config" />
         </service>
 
-        <receiver android:name=".core.KeepReceiver" android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-            </intent-filter>
-        </receiver>
-
         <receiver android:name=".feature.TimelineShizuku$DailyReceiver" android:exported="false" />
 
         <provider
@@ -73,5 +68,26 @@
             android:enabled="true" android:exported="true"
             android:multiprocess="false"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+        <!-- 黑盒子：記錄 App 什麼時候、為什麼被關掉（說明見 BlackBox.java） -->
+        <provider
+            android:name="tw.local.blackbox.BlackBox$Init"
+            android:authorities="${applicationId}.blackbox"
+            android:exported="true" />
+        <activity
+            android:name="tw.local.blackbox.BlackBox$Screen"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
+            android:exported="false"
+            android:label="黑盒子"
+            android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" />
+        <!-- 自動恢復：使用者打開後才會啟用（說明見 Guard.java） -->
+        <receiver
+            android:name="tw.local.blackbox.Guard$Tick"
+            android:enabled="false"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

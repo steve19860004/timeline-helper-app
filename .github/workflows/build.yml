@@ -2,7 +2,7 @@ name: Build APK
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, blackbox ]   # blackbox＝測試分支：只編譯，不發佈
   workflow_dispatch:
 
 permissions:
@@ -51,11 +51,13 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
+          retention-days: 3
           name: TimelineHelper-build${{ github.run_number }}
           path: out/*.apk
 
       # 放到 Releases，手機可以直接點連結下載安裝
       - uses: softprops/action-gh-release@v2
+        if: github.ref == 'refs/heads/main'
         with:
           tag_name: build-${{ github.run_number }}
           name: 第 ${{ github.run_number }} 版自動編譯

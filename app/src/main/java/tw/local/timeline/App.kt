@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import org.lsposed.hiddenapibypass.HiddenApiBypass
+import tw.local.timeline.core.Prefs
 import tw.local.timeline.core.Shell
 import tw.local.timeline.feature.TimelineShizuku
 import java.util.concurrent.Executors
@@ -15,6 +16,8 @@ class App : Application() {
         app = this
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) runCatching { HiddenApiBypass.addHiddenApiExemptions("L") }
         Shell.init()
+        // 1.3.x 的「開機保活」已經併入共用的自動恢復：之前有開的人自動幫他打開
+        if (Prefs.bool("tl_keep_enabled")) { Prefs.put("tl_keep_enabled", false); tw.local.blackbox.Guard.set(this, true) }
         bg { if (Shell.ready()) TimelineShizuku.onShizukuReady(this) }
         runCatching {
             rikka.shizuku.Shizuku.addBinderReceivedListenerSticky {
