@@ -1,6 +1,7 @@
 package tw.local.blackbox;
 
 import android.app.Activity;
+import android.app.Application;
 import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.app.ApplicationExitInfo;
@@ -66,7 +67,7 @@ import java.util.Map;
  * - 紀錄只存在手機的 App 私有資料夾，不會上傳。
  * - 只負責記錄；自動恢復在 Guard.java，有登記 Guard$Tick 的 App 才有。
  *
- * 所有 App 共用同一份，要改請一起改。版本：1
+ * 所有 App 共用同一份，要改請一起改。版本：2
  */
 public final class BlackBox {
 
@@ -165,12 +166,27 @@ public final class BlackBox {
     /** App 程式一啟動就執行（由 Init 呼叫）。 */
     static void start(Context app) {
         catchCrash(app);
+        hideOnResume(app);
         final long now = System.currentTimeMillis();
         post(() -> {
             collect(app, now);
             watchSwitches(app);
             addShortcut(app);
             Guard.onProcessStart(app);
+        });
+    }
+
+    /** 每次打開畫面都要重新設定一次隱藏；使用者沒開就完全不動。 */
+    private static void hideOnResume(Context app) {
+        if (!(app instanceof Application)) return;
+        ((Application) app).registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
+            @Override public void onActivityResumed(Activity a) { if (Guard.hidden(a)) Guard.applyHidden(a, true); }
+            @Override public void onActivityCreated(Activity a, Bundle b) { }
+            @Override public void onActivityStarted(Activity a) { }
+            @Override public void onActivityPaused(Activity a) { }
+            @Override public void onActivityStopped(Activity a) { }
+            @Override public void onActivitySaveInstanceState(Activity a, Bundle b) { }
+            @Override public void onActivityDestroyed(Activity a) { }
         });
     }
 
@@ -504,8 +520,11 @@ public final class BlackBox {
             try {
                 if ("guard_on".equals(method)) Guard.set(c, true);
                 else if ("guard_off".equals(method)) Guard.set(c, false);
+                else if ("hide_on".equals(method)) Guard.setHidden(c, true);
+                else if ("hide_off".equals(method)) Guard.setHidden(c, false);
                 Bundle b = new Bundle();
                 b.putBoolean("guard", Guard.enabled(c));
+                b.putBoolean("hidden", Guard.hidden(c));
                 return b;
             } finally { android.os.Binder.restoreCallingIdentity(id); }
         }
@@ -601,7 +620,7 @@ public final class BlackBox {
             boolean a11y = false;
             for (String k : switches(this).keySet()) a11y |= k.startsWith("a|");
             text(g, "自動恢復：" + (on ? "開著" : "關著"), 16, fg, true);
-            text(g, on ? "開機後和大約每 15 分鐘檢查一次，被關掉就自己恢復；被強制停止時，由其他也打開自動恢復的 App 叫醒。\n要真的停用這個 App，請先關掉這個開關，不然它會被叫醒。"
+            text(g, on ? "開機後和大約每 15 分鐘檢查一次，被關掉就自己恢復；被強制停止時，由其他也打開自動恢復的 App 叫醒（它們有在執行時，通常幾秒內就會動作）。\n要真的停用這個 App，請先關掉這個開關，不然它會被叫醒。"
                        : "打開後，App 或無障礙被系統關掉時會自己恢復。需要的項目請先開好再打開這個開關。", 14, sub, false);
             LinearLayout r1 = new LinearLayout(this); g.addView(r1);
             button(r1, on ? "關掉自動恢復" : "打開自動恢復", v -> { Guard.set(this, !on); if (!on) Guard.askNotify(this); render(); });
@@ -621,11 +640,14 @@ public final class BlackBox {
                     });
                 }
             }
-            text(g, (a11y ? "② " : "① ") + "手機設定裡打開「自啟動」；多工畫面把這個 App 鎖住", 14, fg, false);
+            text(g, (a11y ? "② " : "① ") + "手機設定裡打開「自啟動」；多工畫面把這個 App 鎖住，或用下面的按鈕隱藏（二選一，隱藏後就沒有卡片可以鎖）", 14, fg, false);
             text(g, (a11y ? "③ " : "② ") + "省電改成「無限制／允許後台高耗電」", 14, fg, false);
             LinearLayout r3 = new LinearLayout(this); g.addView(r3);
             button(r3, "開自啟動", v -> Guard.openAutostart(this, getPackageName()));
             button(r3, "省電不限制", v -> Guard.openBattery(this));
+            LinearLayout r4 = new LinearLayout(this); g.addView(r4);
+            boolean hid = Guard.hidden(this);
+            button(r4, hid ? "多工畫面：已隱藏，按一下恢復顯示" : "從多工畫面隱藏（不會被順手滑掉）", v -> { Guard.setHidden(this, !hid); render(); });
         }
 
         private String mark(String t) {

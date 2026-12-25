@@ -1,6 +1,7 @@
 package tw.local.blackbox;
 
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.ActivityManager;
 import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -12,13 +13,17 @@ import android.content.ContentProviderClient;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
+import android.database.ContentObserver;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.accessibility.AccessibilityManager;
@@ -34,9 +39,12 @@ import java.util.Map;
  *   需要「寫入安全設定」授權（免 Root，用 Shizuku 或電腦給一次就好）；沒授權就跳通知請使用者自己開。
  * - 互相守護：同一位開發者的 App 若被強制停止，而且它自己也打開了自動恢復，就把它叫醒。
  *   被強制停止的 App 鬧鐘會全部失效，沒辦法自己醒來，只能靠別的 App。
+ * - 即時偵測：App 還活著時，系統一通知「某 App 被強制停止」或無障礙清單有變，幾秒內就去救，不用等定時檢查。
+ * - 系統一直把無障礙關掉時（2 分鐘內 4 次）先停 9 分鐘並寫進黑盒子，不跟系統硬拚。
  * - 使用者把開關關掉後，自己不會再恢復，其他 App 也不會再叫醒它。
  *
- * 所有 App 共用同一份，要改請一起改。版本：1
+ * 所有 App 共用同一份，要改請一起改。版本：2
+ * 即時偵測、連續失敗先暫停、恢復後複查、從多工畫面隱藏，參考了 GVoice Air（Apache-2.0）的做法，程式是自己寫的。
  */
 public final class Guard {
 
@@ -47,6 +55,8 @@ public final class Guard {
 
     /** App 想在每次檢查前先做的事（例：百寶箱先把忘了還原的嚴格模式還原）。 */
     public static volatile Runnable beforeCheck;
+    /** 自動恢復被打開或關掉時通知 App（例：百寶箱跟著開關常駐守護）。 */
+    public static volatile Runnable onChanged;
     private static final String K_ON = "guard";
     private static final String PERM = "android.permission.WRITE_SECURE_SETTINGS";
     private static final String TICK = "tw.local.blackbox.Guard$Tick";
@@ -118,6 +128,9 @@ public final class Guard {
                 on ? PackageManager.COMPONENT_ENABLED_STATE_ENABLED : PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, PackageManager.DONT_KILL_APP);
         BlackBox.note(c, on ? "打開自動恢復" : "關掉自動恢復");
         schedule(c);
+        if (on) watchFamily(c);
+        Runnable r = onChanged;
+        if (r != null) try { r.run(); } catch (Throwable ignored) { }
     }
 
     // ───────────────────────── 暫停（百寶箱的嚴格模式、一鍵隱身） ─────────────────────────
@@ -156,6 +169,7 @@ public final class Guard {
     /** App 程式一啟動就會呼叫（不管是被什麼叫起來的）。 */
     static void onProcessStart(Context c) {
         if (!enabled(c)) return;
+        watchFamily(c);
         if (pi(c, PendingIntent.FLAG_NO_CREATE) == null || BlackBox.sp(c).getLong("tick", 0) < System.currentTimeMillis() - 2 * EVERY) schedule(c);
         heal(c, false);
     }
@@ -173,10 +187,80 @@ public final class Guard {
                     Runnable b = beforeCheck;
                     if (b != null) try { b.run(); } catch (Throwable ignored) { }
                     heal(c, true);
-                    family(c);
+                    family(c, false);
                 } finally { r.finish(); }
             });
         }
+    }
+
+    // ───────────────────────── 即時偵測 ─────────────────────────
+
+    private static boolean watching;
+    private static Handler main;
+    private static final Object SOON = new Object();
+
+    /** App 活著的時候一直聽著：別的 App 被強制停止、或它的無障礙被拿掉，幾秒內就處理。 */
+    private static synchronized void watchFamily(Context c) {
+        if (watching) return;
+        watching = true;
+        main = new Handler(Looper.getMainLooper());
+        try {
+            c.getContentResolver().registerContentObserver(Settings.Secure.getUriFor(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES), false, new ContentObserver(main) {
+                @Override public void onChange(boolean self) { soon(c); }
+            });
+        } catch (Throwable ignored) { }
+        try {
+            // 系統在 App 被強制停止時會發這個廣播，只有正在執行的 App 收得到
+            IntentFilter f = new IntentFilter(Intent.ACTION_PACKAGE_RESTARTED);
+            f.addDataScheme("package");
+            BroadcastReceiver r = new BroadcastReceiver() {
+                @Override public void onReceive(Context x, Intent i) {
+                    String p = i.getData() == null ? null : i.getData().getSchemeSpecificPart();
+                    if (p == null || p.equals(c.getPackageName())) return;
+                    for (String s : FAMILY) if (s.equals(p)) { soon(c); return; }
+                    if (HUB.equals(c.getPackageName())) for (String s : FOREIGN) if (s.equals(p)) { soon(c); return; }
+                }
+            };
+            if (Build.VERSION.SDK_INT >= 33) c.registerReceiver(r, f, 4 /* RECEIVER_NOT_EXPORTED */);
+            else c.registerReceiver(r, f);
+        } catch (Throwable ignored) { }
+    }
+
+    /** 等幾秒再救：一鍵清理是一支一支關的，太早叫醒會馬上又被關。各 App 錯開，百寶箱先動手，救好了其他的就不用做。 */
+    private static void soon(Context c) {
+        int n = 0;
+        for (int i = 0; i < FAMILY.length; i++) if (FAMILY[i].equals(c.getPackageName())) n = i;
+        main.removeCallbacksAndMessages(SOON);
+        main.postAtTime(() -> BlackBox.post(() -> { if (enabled(c)) family(c, true); }), SOON, SystemClock.uptimeMillis() + 4000 + n * 2500L);
+    }
+
+    /** 即時叫醒每支 App 一小時最多 6 次；超過就等定時檢查，避免跟系統的清理一直對撞。 */
+    private static boolean wakeBudget(SharedPreferences sp, String pkg) {
+        long hour = System.currentTimeMillis() / 3600_000L;
+        int n = sp.getLong("wakeHour_" + pkg, 0) == hour ? sp.getInt("wakeN_" + pkg, 0) : 0;
+        if (n >= 6) return false;
+        sp.edit().putLong("wakeHour_" + pkg, hour).putInt("wakeN_" + pkg, n + 1).apply();
+        return true;
+    }
+
+    // ───────────────────────── 從多工畫面隱藏 ─────────────────────────
+
+    private static final String K_HIDE = "hide";
+
+    public static boolean hidden(Context c) { return BlackBox.sp(c).getBoolean(K_HIDE, false); }
+
+    /** 多工畫面看不到這支 App 的卡片，就不會被順手滑掉。隱藏後也就沒有卡片可以上鎖，兩種選一種。 */
+    public static void setHidden(Context c, boolean on) {
+        if (hidden(c) == on) return;
+        BlackBox.sp(c).edit().putBoolean(K_HIDE, on).commit();
+        BlackBox.note(c, on ? "已從多工畫面隱藏" : "多工畫面恢復顯示");
+        applyHidden(c, on);
+    }
+
+    static void applyHidden(Context c, boolean on) {
+        try {
+            for (ActivityManager.AppTask t : ((ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE)).getAppTasks()) t.setExcludeFromRecents(on);
+        } catch (Throwable ignored) { }
     }
 
     // ───────────────────────── 顧自己 ─────────────────────────
@@ -194,9 +278,12 @@ public final class Guard {
             }
             if (!sp.getBoolean("want_" + k, false)) continue;
             if (a11y && canWrite(c)) {
-                if (!budget(sp)) continue;
+                if (cooling(c, sp) || !budget(sp)) continue;
                 sp.edit().remove("stuckAt_" + k).apply();
-                if (writeA11y(c, new ComponentName(c.getPackageName(), cls), true)) BlackBox.note(c, "自動恢復：無障礙被關，已重新打開");
+                if (writeA11y(c, new ComponentName(c.getPackageName(), cls), true)) {
+                    BlackBox.note(c, "自動恢復：無障礙被關，已重新打開");
+                    if (main != null) main.postDelayed(() -> BlackBox.post(() -> verify(c, k, cls)), 20_000);
+                }
             } else tell(c, k, s.getValue(), a11y);
         }
     }
@@ -204,16 +291,48 @@ public final class Guard {
     /** 清單裡有、但系統沒有真的連上（設定頁顯示「無法運作」）：超過 8 分鐘還是這樣，就關掉再開。剛恢復時本來就要幾秒才連得上，不算。 */
     private static void unstick(Context c, String k, String cls) {
         SharedPreferences sp = BlackBox.sp(c);
-        boolean bound = false;
-        AccessibilityManager am = (AccessibilityManager) c.getSystemService(Context.ACCESSIBILITY_SERVICE);
-        for (AccessibilityServiceInfo x : am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)) {
-            ServiceInfo si = x.getResolveInfo() == null ? null : x.getResolveInfo().serviceInfo;
-            if (si != null && si.packageName.equals(c.getPackageName()) && si.name.equals(cls)) { bound = true; break; }
-        }
+        boolean bound = bound(c, cls);
         long now = System.currentTimeMillis(), since = sp.getLong("stuckAt_" + k, 0);
         if (bound) { if (since != 0) sp.edit().remove("stuckAt_" + k).apply(); return; }
         if (since == 0 || since > now) { sp.edit().putLong("stuckAt_" + k, now).apply(); return; }
-        if (now - since < 8 * 60_000L || !canWrite(c) || !budget(sp)) return;
+        if (now - since < 8 * 60_000L) return;
+        reconnect(c, k, cls);
+    }
+
+    /** 重新打開 20 秒後再看一次：寫進清單不代表真的有連上。 */
+    private static void verify(Context c, String k, String cls) {
+        if (!enabled(c) || paused(c) || !BlackBox.isOn(c, k) || bound(c, cls)) return;
+        reconnect(c, k, cls);
+    }
+
+    /** 2 分鐘內修了 4 次還是被關，代表系統（安全中心、受限設定）故意擋，先停 9 分鐘。 */
+    private static boolean cooling(Context c, SharedPreferences sp) {
+        long now = System.currentTimeMillis(), until = sp.getLong("coolUntil", 0);
+        if (until > now && until - now <= 9 * 60_000L) return true;
+        long from = sp.getLong("burstAt", 0);
+        int n = now >= from && now - from < 2 * 60_000L ? sp.getInt("burstN", 0) : 0;
+        if (n == 0) from = now;
+        if (n >= 4) {
+            sp.edit().putLong("coolUntil", now + 9 * 60_000L).putInt("burstN", 0).apply();
+            BlackBox.note(c, "系統一直把無障礙關掉，先暫停 9 分鐘再試。請檢查：App 資訊頁右上角⋮「允許受限制的設定」、自啟動、手機管家有沒有擋");
+            return true;
+        }
+        sp.edit().putLong("burstAt", from).putInt("burstN", n + 1).apply();
+        return false;
+    }
+
+    private static boolean bound(Context c, String cls) {
+        AccessibilityManager am = (AccessibilityManager) c.getSystemService(Context.ACCESSIBILITY_SERVICE);
+        for (AccessibilityServiceInfo x : am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)) {
+            ServiceInfo si = x.getResolveInfo() == null ? null : x.getResolveInfo().serviceInfo;
+            if (si != null && si.packageName.equals(c.getPackageName()) && si.name.equals(cls)) return true;
+        }
+        return false;
+    }
+
+    private static void reconnect(Context c, String k, String cls) {
+        SharedPreferences sp = BlackBox.sp(c);
+        if (!canWrite(c) || !budget(sp)) return;
         ComponentName id = new ComponentName(c.getPackageName(), cls);
         writeA11y(c, id, false);
         SystemClock.sleep(800);
@@ -292,12 +411,14 @@ public final class Guard {
 
     // ───────────────────────── 顧別人 ─────────────────────────
 
-    static void family(Context c) {
-        for (String pkg : FAMILY) if (!pkg.equals(c.getPackageName()) && enabledIn(c, pkg)) help(c, pkg, true);
-        if (HUB.equals(c.getPackageName())) for (String pkg : FOREIGN) help(c, pkg, false);
+    /** now＝即時偵測觸發（不是定時檢查）。 */
+    static void family(Context c, boolean now) {
+        for (String pkg : FAMILY) if (!pkg.equals(c.getPackageName()) && enabledIn(c, pkg)) help(c, pkg, true, now);
+        // 別人的 App 沒有開關可以關，所以即時偵測只在它被強制停止時才動手
+        if (HUB.equals(c.getPackageName())) for (String pkg : FOREIGN) if (!now || isStopped(c, pkg)) help(c, pkg, false, now);
     }
 
-    private static void help(Context c, String pkg, boolean hasModule) {
+    private static void help(Context c, String pkg, boolean hasModule, boolean now) {
         PackageManager pm = c.getPackageManager();
         boolean pause = paused(c);
         SharedPreferences sp = BlackBox.sp(c);
@@ -305,6 +426,9 @@ public final class Guard {
         try { p = pm.getPackageInfo(pkg, PackageManager.GET_SERVICES); } catch (Throwable t) { return; }
         String name = String.valueOf(p.applicationInfo.loadLabel(pm));
         boolean stopped = isStopped(c, pkg);
+        // 它還活著又有授權，就讓它自己修，不要好幾支同時搶著改同一份清單
+        boolean leave = now && hasModule && !stopped && canWrite(c, pkg);
+        if (now && stopped && !wakeBudget(sp, pkg)) return;
         // 無障礙：之前看過它開著、現在不見了，就放回去。系統要連上它的無障礙，也會順便把它叫醒
         String list = Settings.Secure.getString(c.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
         boolean put = false;
@@ -312,13 +436,13 @@ public final class Guard {
             if (!"android.permission.BIND_ACCESSIBILITY_SERVICE".equals(s.permission)) continue;
             String k = "seen_" + pkg + "/" + s.name;
             if (BlackBox.listed(list, pkg, s.name)) sp.edit().putBoolean(k, true).apply();
-            else if (!pause && sp.getBoolean(k, false) && canWrite(c) && budget(sp)) put |= writeA11y(c, new ComponentName(pkg, s.name), true);
+            else if (!pause && !leave && sp.getBoolean(k, false) && canWrite(c) && budget(sp)) put |= writeA11y(c, new ComponentName(pkg, s.name), true);
         }
         if (stopped && hasModule) wake(c, pkg);
         if (put || stopped) {
             SystemClock.sleep(2500);
             boolean up = !isStopped(c, pkg);
-            if (stopped) BlackBox.note(c, "互相守護：" + name + " 被強制停止，" + (up ? "已叫醒" : "叫不醒（可能被手機擋住，請檢查自啟動）"));
+            if (stopped) BlackBox.note(c, (now ? "即時守護：" : "互相守護：") + name + " 被強制停止，" + (up ? "已叫醒" : "叫不醒（可能被手機擋住，請檢查自啟動）"));
             else BlackBox.note(c, "互相守護：" + name + " 的無障礙被關，已重新打開");
         }
     }
