@@ -284,7 +284,7 @@ class MainActivity : Activity() {
     private fun keepCard() = card {
         title("🛟 自動恢復・黑盒子（隔天失效請開這個）")
         val on = Guard.enabled(this@MainActivity)
-        hint("開機後和每 15 分鐘檢查一次，無障礙被系統關掉就自動打開；被強制停止時，由其他也打開自動恢復的 App 叫醒。黑盒子會記下什麼時候、為什麼被關掉。")
+        hint("開機後和大約每 15 分鐘檢查一次，無障礙被系統關掉就自動打開；被強制停止時，由其他也打開自動恢復的 App 叫醒。黑盒子會記下什麼時候、為什麼被關掉。")
         txt("自動恢復：" + (if (on) "開著 ✓" else "關著"), bold = true)
         status("寫入安全設定（自動恢復需要）", Perms.writeSecure(this@MainActivity)) { grantViaShizuku() }
         btn(if (on) "打開黑盒子紀錄" else "去打開自動恢復", primary = !on) { BlackBox.open(this@MainActivity) }
