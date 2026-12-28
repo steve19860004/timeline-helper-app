@@ -162,7 +162,12 @@ class MainActivity : Activity() {
     private fun shizukuCard() = card {
         title("Shizuku 執行")
         txt(Shell.statusText(), 13f, bold = true)
-        if (!Shell.ready()) { btn("授權 Shizuku", true) { requestShizuku() }; return@card }
+        if (!Shell.ready()) {
+            btn("授權 Shizuku", true) { requestShizuku() }
+            hint("Android 17 用官方版 Shizuku，可能會授權不了、授權清單空白。遇到時建議改用 Shizuku-Next。\n注意：它與官方版簽章不同，已裝官方版要先解除安裝，裝好後各 App 要重新授權。")
+            btn("下載 Shizuku-Next") { openUrl("https://github.com/rushiranpise/Shizuku-Next/releases") }
+            return@card
+        }
         val cur = txt("讀取目前寬度中…", 13f, color = tSub)
         App.bg { val t = TimelineShizuku.currentText(); App.ui { cur.text = t } }
         hint("原始寬度會自動偵測並在結束時還原，不用手動記下。")
