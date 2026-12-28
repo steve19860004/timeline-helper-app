@@ -1,0 +1,26 @@
+Android 16 SDK 36
+Performing Streamed Install
+Success
+
+PASS 測試版可直接蓋過正式版（同簽章） | 1.3.2 -> 1.3.3-test1 Performing Streamed Install
+Success
+PASS 沒裝 Shizuku：有說明
+PASS 沒裝 Shizuku：有下載按鈕
+PASS 沒裝 Shizuku：狀態文字 | ['Shizuku（推薦，可背景執行）', '・Shizuku 模式：免無障礙，手機鎖著、熄屏也能執行。建議裝 Shizuku-Next（Shizuku 的強化分支），開「開機自動啟動」後重開機會自動啟動並保活，不用再手動開。\n・無障礙模式：要在螢幕解鎖、亮著時才能跑（它得看著設定頁自動操作）。', 'Shizuku 執行', 'Shizuku 狀態：未連線（請啟動 Shizuku 服務；建議用 Shizuku-Next，可開機自動啟動）']
+PASS 下載按鈕會打開 GitHub 網頁 | ['https://github.com/...', 'https://github.com/...']
+PASS Shizuku-Next 安裝 | Performing Streamed Install
+Success
+PASS Shizuku-Next 服務啟動 | ta/app/~~KfwKnLWNb1Q7nap5o5l-6g==/moe.shizuku.privileged.api-n4J1JUBau_EzPPJK9n-0FQ==/base.apk
+info: starting server...
+info: shizuku_server pid is 5176
+info: the server is still running 3000 ms after it was started
+info: shizuku_starter exit with 0
+
+PASS 已啟動未授權：有說明和授權鈕
+對話框 ['Always allow', 'Allow once']
+PASS 授權後：狀態變成已就緒 | ['Shizuku（推薦，可背景執行）', '・Shizuku 模式：免無障礙，手機鎖著、熄屏也能執行。建議裝 Shizuku-Next（Shizuku 的強化分支），開「開機自動啟動」後重開機會自動啟動並保活，不用再手動開。\n・無障礙模式：要在螢幕解鎖、亮著時才能跑（它得看著設定頁自動操作）。', 'Shizuku 執行', 'Shizuku 狀態：已連線並授權']
+PASS 授權後：提示消失
+PASS 服務停掉後：提示再出現
+PASS 重新啟動後：不用再授權就恢復
+PASS 全程沒有當掉
+13 / 13

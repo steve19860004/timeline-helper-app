@@ -1,0 +1,5 @@
+list.txt
+shizuku-next.apk
+shizuku-v14.0.47-next-debug.apk
+shizuku-v14.0.47-next.apk
+tag.txt
