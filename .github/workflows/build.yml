@@ -2,11 +2,11 @@ name: Build APK
 
 on:
   push:
-    branches: [ main ]
+    branches: [ weekly-evolve/2026-12-28-shizuku-next-hint ]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -53,12 +53,3 @@ jobs:
         with:
           name: TimelineHelper-build${{ github.run_number }}
           path: out/*.apk
-
-      # 放到 Releases，手機可以直接點連結下載安裝
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: build-${{ github.run_number }}
-          name: 第 ${{ github.run_number }} 版自動編譯
-          body: 由 GitHub Actions 自動編譯，直接下載 APK 安裝即可（固定簽章，可覆蓋更新）。
-          files: out/*.apk
-          make_latest: true
