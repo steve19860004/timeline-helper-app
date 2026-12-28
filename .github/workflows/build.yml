@@ -53,3 +53,82 @@ jobs:
         with:
           name: TimelineHelper-build${{ github.run_number }}
           path: out/*.apk
+
+  # 測試分支專用：一次性模擬器＋真的 Shizuku-Next
+  uitest:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [ "36", "37.0" ]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: TimelineHelper-build${{ github.run_number }}
+          path: new
+      - name: Download official app and Shizuku-Next
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p old shz
+          curl -fsSL -o old/app.apk https://github.com/steve19860004/timeline-helper-app/releases/latest/download/TimelineHelper.apk
+          gh release list -R rushiranpise/Shizuku-Next -L 5 | tee shz/list.txt
+          TAG=$(gh api repos/rushiranpise/Shizuku-Next/releases/latest --jq .tag_name)
+          gh release download "$TAG" -R rushiranpise/Shizuku-Next -p '*.apk' -D shz
+          echo "$TAG" > shz/tag.txt; ls -l shz
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: UI test
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          PKG: tw.local.timeline
+          ACT: .ui.MainActivity
+          VER: "1.3.3-test1"
+          OLD: old/app.apk
+          NEW: new/TimelineHelper.apk
+          AUTH: "授權 Shizuku"
+          READY: "已連線並授權"
+          NOTREADY: "未連線（請啟動"
+          TOGGLE: ""
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: bash .github/uitest/run.sh
+      - name: Save details
+        if: always()
+        run: mkdir -p shots; cp shz/tag.txt shz/list.txt shots/ || true; ls shz > shots/assets.txt || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-${{ matrix.api }}
+          path: shots
+
+  # 只把截圖與結果存到測試結果分支
+  results:
+    needs: uitest
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: shots-*
+          path: r
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd r; git init -q; git checkout -q -b out
+          git config user.name github-actions; git config user.email github-actions@github.com
+          git add -A; git commit -qm "uitest run ${{ github.run_number }}"
+          git push -q "https://x-access-token:$GH_TOKEN@github.com/${{ github.repository }}" out:weekly-evolve/uitest-${{ github.run_number }}
