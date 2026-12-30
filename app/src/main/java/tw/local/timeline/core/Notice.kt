@@ -33,7 +33,9 @@ object Notice {
         RESTORE -> "字和圖示會偏小。請按「還原畫面大小」；還是不行的話，到開發人員選項把「最小寬度」改回 ${orig()} dp。"
         SHIZUKU -> "請打開 Shizuku 並啟動服務，再回來執行一次。"
         FAIL -> "原因寫在下面「自動執行」卡片的狀態列。"
-        OK -> "如果還是顯示無法開啟，再執行一次即可。"
+        OK -> "如果還是顯示無法開啟，再執行一次即可。" +
+            if (Guide.brand() == Guide.Brand.XIAOMI && android.os.Build.VERSION.SDK_INT >= 37)
+                "\n\nHyperOS 4 改過畫面寬度後會重啟桌面，剛跑完的一兩分鐘內回桌面可能會卡住或跳「沒有回應」，等一下就會恢復。" else ""
         else -> ""
     }
 
