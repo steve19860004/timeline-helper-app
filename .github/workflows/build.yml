@@ -55,12 +55,12 @@ jobs:
           path: out/*.apk
 
       # 放到 Releases，手機可以直接點連結下載安裝
-      # 測試分支（test/**）只編譯、不發佈
+      # 測試分支（test/**）發成 pre-release，不影響正式的 latest 下載連結
       - uses: softprops/action-gh-release@v2
-        if: github.ref == 'refs/heads/main'
         with:
           tag_name: build-${{ github.run_number }}
           name: 第 ${{ github.run_number }} 版自動編譯
           body: 由 GitHub Actions 自動編譯，直接下載 APK 安裝即可（固定簽章，可覆蓋更新）。
           files: out/*.apk
-          make_latest: true
+          prerelease: ${{ github.ref != 'refs/heads/main' }}
+          make_latest: ${{ github.ref == 'refs/heads/main' }}
