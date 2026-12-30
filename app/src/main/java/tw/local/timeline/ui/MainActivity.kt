@@ -27,7 +27,9 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import tw.local.timeline.App
+import tw.local.timeline.core.Guide
 import tw.local.timeline.core.Keep
+import tw.local.timeline.core.Notice
 import tw.local.timeline.core.Perms
 import tw.local.timeline.core.Prefs
 import tw.local.timeline.core.Shell
@@ -56,6 +58,7 @@ class MainActivity : Activity() {
 
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == TimelineFlow.K_STATUS) statusTv?.text = Prefs.str(key, "尚未執行")
+        if (key == Notice.K_HINT && TimelineFlow.step.isEmpty()) render()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -75,7 +78,7 @@ class MainActivity : Activity() {
         TimelineShizuku.scheduleDaily(this)
     }
 
-    override fun onResume() { super.onResume(); focused = this; Prefs.listen(prefListener); render() }
+    override fun onResume() { super.onResume(); focused = this; Prefs.listen(prefListener); render(); resumeGuide() }
     override fun onPause() { Prefs.unlisten(prefListener); if (focused === this) focused = null; super.onPause() }
     override fun onWindowFocusChanged(hasFocus: Boolean) { super.onWindowFocusChanged(hasFocus); if (hasFocus) focused = this }
 
@@ -129,6 +132,8 @@ class MainActivity : Activity() {
         statusTv = null
         val shz = TimelineShizuku.isMode()
 
+        noticeCard()
+        guideCard()
         card {
             title("Google 地圖時間軸")
             hint("把最小寬度暫時改成 640 dp（平板版面）→ 強制停止 Google 地圖與 Google Play 服務 → 還原原本寬度，即可開啟時間軸。")
@@ -157,6 +162,100 @@ class MainActivity : Activity() {
         manualCard()
         supportCard()
         aboutCard()
+    }
+
+    // ---------- 提醒 ----------
+    private fun noticeCard() {
+        val kind = Prefs.str(Notice.K_HINT)
+        if (kind.isEmpty()) return
+        card {
+            txt((if (kind == Notice.OK) "✅ " else "⚠ ") + Notice.title(kind), 16f, bold = true, color = if (kind == Notice.OK) ok else bad)
+            hint(Notice.body(kind))
+            when (kind) {
+                Notice.POPUP -> btn("去開「後台彈出介面」", true) { Guide.openPopup(this@MainActivity) }
+                Notice.RESTORE -> {
+                    btn("還原畫面大小", true) { restoreNow() }
+                    btn("自己到開發人員選項改") { Perms.openDev(this@MainActivity) }
+                }
+                Notice.SHIZUKU -> btn("檢查 Shizuku", true) { requestShizuku() }
+                Notice.OK -> btn("開啟 Google 地圖時間軸", true) { openTimeline() }
+            }
+            btn("知道了") { Notice.set(this@MainActivity, ""); render() }
+        }
+    }
+    private fun restoreNow() {
+        if (TimelineShizuku.isMode()) App.bg { val r = TimelineShizuku.run(this, restoreOnly = true); App.ui { toast(r); if (!TimelineShizuku.hasPending()) Notice.set(this, ""); render() } }
+        else TimelineFlow.runManual(this, true)
+    }
+
+    // ---------- 使用前設定（一步接一步） ----------
+    private var guiding = false
+    private var waitingStep: String? = null
+    private var guideOpen = false
+    private var guideDialog: AlertDialog? = null
+
+    private fun guideCard() = card {
+        val steps = Guide.steps(this@MainActivity)
+        val left = steps.count { !it.done }
+        val b = Guide.brand().label
+        title("使用前設定" + (if (b.isEmpty()) "" else "（$b）") + "　${steps.size - left}/${steps.size}")
+        if (left == 0 && !guideOpen) {
+            hint("都設定好了。換手機、更新系統或重裝後，可以再檢查一次。")
+            btn("重新檢查") { guideOpen = true; render() }
+            return@card
+        }
+        hint("按「開始設定」會一項一項帶你開。✓ 是已完成；點任一項可以單獨設定。")
+        for (s in steps) txt((if (s.done) "✓ " else "○ ") + s.title, 14f, color = if (s.done) ok else tMain).apply {
+            setPadding(0, dp(7), 0, dp(7)); setOnClickListener { guiding = false; showStep(s) }
+        }
+        if (left > 0) btn(if (left == steps.size) "開始設定" else "繼續設定（還剩 $left 項）", true) { guiding = true; nextStep() }
+        else btn("收起") { guideOpen = false; render() }
+    }
+
+    private fun nextStep() {
+        val s = Guide.steps(this).firstOrNull { !it.done }
+        if (s != null) { showStep(s); return }
+        guiding = false
+        render()
+        showText("設定完成", if (TimelineShizuku.isMode()) "接著按「開始執行」。" else "接著按「開始自動測試」，跑完前先不要碰手機。")
+    }
+
+    private fun showStep(s: Guide.Step) {
+        guideDialog?.dismiss()
+        when (s.id) {
+            "width" -> { rememberWidth { if (guiding) nextStep() }; return }
+            "shizuku" -> { requestShizuku { if (guiding && it) nextStep() }; return }
+        }
+        guideDialog = AlertDialog.Builder(this).setTitle(s.title).setMessage(s.how)
+            .setNegativeButton("先不要") { _, _ -> guiding = false }
+            .setOnCancelListener { guiding = false }
+            .setPositiveButton("前往設定") { _, _ -> waitingStep = s.id; s.open?.invoke(this) }
+            .show()
+    }
+
+    /** 從設定頁回來：查得到的自動打勾，查不到的問一次 */
+    private fun resumeGuide() {
+        val id = waitingStep ?: return
+        waitingStep = null
+        val s = Guide.steps(this).firstOrNull { it.id == id } ?: return
+        if (s.ok == true) { toast("✓ ${s.title}"); if (guiding) nextStep(); return }
+        guideDialog?.dismiss()
+        guideDialog = if (s.ok == null) AlertDialog.Builder(this).setTitle("${s.title}：設定好了嗎？")
+            .setMessage("手機不讓助手檢查這一項，請自己確認。\n\n${s.how}")
+            .setPositiveButton("好了") { _, _ -> Guide.confirm(id, true); render(); if (guiding) nextStep() }
+            .setNegativeButton("還沒，再去一次") { _, _ -> Guide.confirm(id, false); waitingStep = id; s.open?.invoke(this) }
+            .setOnCancelListener { guiding = false }.show()
+        else AlertDialog.Builder(this).setTitle("${s.title}：還沒開").setMessage(s.how)
+            .setPositiveButton("再去一次") { _, _ -> waitingStep = id; s.open?.invoke(this) }
+            .setNegativeButton("先不要") { _, _ -> guiding = false }
+            .setOnCancelListener { guiding = false }.show()
+    }
+
+    /** 開始前檢查必要項目 */
+    private fun startA11y() {
+        val need = Guide.steps(this).firstOrNull { it.id in setOf("dev", "a11y", "width") && !it.done }
+        if (need != null) { toast("還差一項：${need.title}"); guiding = true; showStep(need); return }
+        TimelineFlow.runManual(this, false)
     }
 
     private fun shizukuCard() = card {
@@ -191,14 +290,13 @@ class MainActivity : Activity() {
         status("無障礙服務", Perms.a11y(this@MainActivity)) { Perms.openA11y(this@MainActivity) }
         status("寫入安全設定（保活、免每次授權）", Perms.writeSecure(this@MainActivity)) { grantViaShizuku() }
         if (Shell.ready() && !Perms.writeSecure(this@MainActivity)) btn("一鍵用 Shizuku 授權") { grantViaShizuku() }
-        txt("首次設定：先在開發人員選項查看並記住原本的「最小寬度」，第一次先別改，回來按下面記下。", 13.5f)
         btn("開啟開發人員選項／查看原值") { Perms.openDev(this@MainActivity) }
         val w = Prefs.int(TimelineFlow.K_WIDTH, -1)
         txt(if (w > 0) "你的原始寬度：$w dp" else "尚未保存原始寬度", bold = true)
         btn("記下我的原始寬度") { rememberWidth() }
         if (TimelineFlow.hasPending()) txt("⚠ 上次未完成，待還原寬度 ${TimelineFlow.pendingWidth()} dp", 13f, color = bad)
-        hint("若設定頁沒有自動定位，請手動滑到最小寬度。")
-        btn("開始自動測試", true) { TimelineFlow.runManual(this@MainActivity, false) }
+        hint("跑的時候畫面會變小再變回來，約 15～30 秒，跑完前先不要碰手機。")
+        btn("開始自動測試", true) { startA11y() }
         btn("僅還原畫面大小") { TimelineFlow.runManual(this@MainActivity, true) }
     }
 
@@ -366,9 +464,9 @@ class MainActivity : Activity() {
     }
 
     // ---------- 動作 ----------
-    private fun requestShizuku() {
+    private fun requestShizuku(then: (Boolean) -> Unit = {}) {
         if (!Shell.running()) { showText("Shizuku 未啟動", "請先安裝並啟動 Shizuku 服務後再回來授權。\n\n建議裝「Shizuku-Next」（Shizuku 的強化分支，相容本 App）：用無線偵錯啟動一次、開「開機自動啟動」後，重開機會自動啟動，被系統關掉也會自動重啟。\n注意：它與官方 Shizuku 簽章不同，已裝官方版要先解除安裝。"); return }
-        Shell.request { granted -> App.ui { toast(if (granted) "Shizuku 已授權" else "未授權"); render() } }
+        Shell.request { granted -> App.ui { toast(if (granted) "Shizuku 已授權" else "未授權"); render(); then(granted) } }
     }
     private fun grantViaShizuku() {
         if (!Shell.ready()) { requestShizuku(); return }
@@ -380,13 +478,16 @@ class MainActivity : Activity() {
     private fun openTimeline() = runCatching {
         startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://www.google.com/maps/timeline")).setPackage("com.google.android.apps.maps"))
     }.onFailure { toast("找不到 Google 地圖") }.let {}
-    private fun rememberWidth() {
-        val et = EditText(this).apply { inputType = InputType.TYPE_CLASS_NUMBER; hint = "填入修改前看到的 dp" }
-        AlertDialog.Builder(this).setTitle("保存原本的最小寬度").setView(et)
+    private fun rememberWidth(then: () -> Unit = {}) {
+        val now = TimelineFlow.sw(this)
+        val et = EditText(this).apply { inputType = InputType.TYPE_CLASS_NUMBER; hint = "填入修改前看到的 dp"; if (now in 200..600 && !TimelineFlow.hasPending()) setText("$now") }
+        AlertDialog.Builder(this).setTitle("保存原本的最小寬度")
+            .setMessage("已自動填入目前的寬度。如果你現在的畫面大小就是平常用的，直接按保存。")
+            .setView(et)
             .setNegativeButton("取消", null)
             .setPositiveButton("保存") { _, _ ->
                 val v = et.text.toString().trim().toIntOrNull()
-                if (v == null || v < 1 || v > 4096) toast("請輸入設定中顯示的數值") else { Prefs.put(TimelineFlow.K_WIDTH, v); render() }
+                if (v == null || v < 1 || v > 4096) toast("請輸入設定中顯示的數值") else { Prefs.put(TimelineFlow.K_WIDTH, v); render(); then() }
             }.show()
     }
 }

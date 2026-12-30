@@ -2,7 +2,7 @@ name: Build APK
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, 'test/**' ]
   workflow_dispatch:
 
 permissions:
@@ -55,7 +55,9 @@ jobs:
           path: out/*.apk
 
       # 放到 Releases，手機可以直接點連結下載安裝
+      # 測試分支（test/**）只編譯、不發佈
       - uses: softprops/action-gh-release@v2
+        if: github.ref == 'refs/heads/main'
         with:
           tag_name: build-${{ github.run_number }}
           name: 第 ${{ github.run_number }} 版自動編譯

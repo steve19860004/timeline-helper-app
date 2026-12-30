@@ -115,6 +115,7 @@ object TimelineShizuku {
             val r = restore()
             val result = if (r.isEmpty()) "已完成停止流程，畫面已還原至原始寬度。" else r
             if (r.isEmpty()) TimelineFlow.recordSuccess("Shizuku")
+            tw.local.timeline.core.Notice.set(ctx, if (r.isEmpty()) tw.local.timeline.core.Notice.OK else tw.local.timeline.core.Notice.RESTORE)
             msg(result)
             return result
         } catch (e: Exception) {
@@ -193,7 +194,7 @@ object TimelineShizuku {
                         // 鬧鐘把 App 叫醒時，Shizuku 連線要一點時間才會送到，最多等 20 秒
                         var waited = 0
                         while (!Shell.ready() && waited < 20000) { Thread.sleep(500); waited += 500 }
-                        if (Shell.ready()) run(ctx) else msg("每日執行略過：Shizuku 未啟動")
+                        if (Shell.ready()) run(ctx) else { msg("每日執行略過：Shizuku 未啟動"); tw.local.timeline.core.Notice.set(ctx, tw.local.timeline.core.Notice.SHIZUKU) }
                     }
                 } finally {
                     scheduleDaily(ctx)   // 排下一次

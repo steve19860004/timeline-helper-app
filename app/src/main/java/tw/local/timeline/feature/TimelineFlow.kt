@@ -24,6 +24,7 @@ import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Toast
 import tw.local.timeline.App
 import tw.local.timeline.core.TimelineA11yService
+import tw.local.timeline.core.Notice
 import tw.local.timeline.core.Prefs
 import tw.local.timeline.ui.MainActivity
 import java.time.Instant
@@ -95,6 +96,21 @@ object TimelineFlow {
     /** 由 App 畫面按下的手動測試：結束後回到本 App，否則回桌面 */
     private var manual = false
 
+    // 開頁面被系統擋住（沒有「後台彈出介面」權限）的偵測與繞道
+    private var lastIntent: Intent? = null
+    private var backThen: Intent? = null
+    private var pageAt = 0L
+    private var pageSeen = false
+    private var viaBack = false
+    private var backs = 0
+    private var backAt = 0L
+    private var blocked = false
+    // 尋找最小寬度
+    private var dir = 1
+    private var misses = 0
+    private var turns = 0
+    private var restoreTries = 0
+
     private val h get() = App.main
 
     private val tick = object : Runnable {
@@ -104,7 +120,8 @@ object TimelineFlow {
                 if (SystemClock.elapsedRealtime() > deadline) { fail("逾時：$step"); return }
                 advance()
                 if (step.isEmpty()) return
-                h.postDelayed(this, 650)
+                h.removeCallbacks(this)
+                h.postDelayed(this, 400)
             } catch (e: Exception) {
                 fail(e.toString())
             }
@@ -233,9 +250,11 @@ object TimelineFlow {
         restoreOnly = ro
         restore = ro
         error = ""
+        viaBack = false; blocked = false; backThen = null; restoreTries = 0
+        Notice.set(s, "")
         try {
             widthPage()
-            h.postDelayed(tick, 650)
+            h.postDelayed(tick, 400)
         } catch (e: Exception) {
             fail(e.toString())
         }
@@ -360,18 +379,87 @@ object TimelineFlow {
         val s = svc ?: return
         val ri = s.packageManager.resolveActivity(intent, 0x10000)
         settingsPkg = ri?.activityInfo?.packageName ?: "com.android.settings"
+        lastIntent = Intent(intent)
+        pageAt = SystemClock.elapsedRealtime(); pageSeen = false
         val main = MainActivity.focused
         if (main != null) {
             main.startActivity(intent)
+        } else if (viaBack && manual) {
+            startBack()
         } else {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             s.startActivity(intent)
         }
     }
 
+    /** 從背景開不了頁面時：按返回鍵退回本 App，再由本 App 在前景開 */
+    private fun startBack() {
+        backThen = lastIntent?.let { Intent(it).apply { flags = 0 } }
+        backs = 0; backAt = 0L
+    }
+
+    private fun stepBack(i: Intent) {
+        val now = SystemClock.elapsedRealtime()
+        val main = MainActivity.focused
+        if (main != null && main.hasWindowFocus()) {
+            backThen = null
+            pageAt = now; pageSeen = false
+            main.startActivity(i)
+            return
+        }
+        if (now - backAt < 1200) return
+        if (backs >= 3) { backThen = null; blocked = true; fail(BLOCKED); return }
+        backs++; backAt = now
+        svc?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+    }
+
+    private const val BLOCKED = "手機擋住了助手開啟頁面，請允許「後台彈出介面」"
+
+    /** 頁面一直沒出現：手動執行改用返回鍵繞道，還是不行就直接說明原因，不空等 */
+    private fun pageBlocked(): Boolean {
+        val stop = step.startsWith("停止 ")
+        val width = mi() && step.startsWith("尋找")
+        if (pageSeen || (!stop && !width)) return false
+        val r = svc?.rootInActiveWindow
+        if (r != null && (if (stop) hasLabel(r) && word(r, *STOP) != null else isSettings(r))) { pageSeen = true; return false }
+        if (SystemClock.elapsedRealtime() - pageAt < (if (manual) 3500 else 9000)) return false
+        if (manual && !viaBack) { viaBack = true; startBack(); return true }
+        blocked = true
+        fail(BLOCKED)
+        return true
+    }
+
+    /** 捲動尋找「最小寬度」。設定頁剛重開時清單還沒載入，捲不動要先等，再換方向，最後重開一次 */
+    private fun search(root: AccessibilityNodeInfo) {
+        val sc = biggestScrollable(root) ?: return
+        val act = if (dir > 0) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        if (scrolls < 120 && sc.performAction(act)) { scrolls++; misses = 0; return }
+        if (++misses < 4) return
+        misses = 0; dir = -dir; turns++
+        if (turns == 3) { turns = 0; if (!retryRestore()) fail("找不到開發人員選項中的最小寬度") }
+    }
+
+    private fun biggestScrollable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        var best: AccessibilityNodeInfo? = null
+        var size = 0
+        val r = Rect()
+        find(root) { n ->
+            if (n.isScrollable) { n.getBoundsInScreen(r); if (r.width() * r.height() > size) { size = r.width() * r.height(); best = n } }
+            false
+        }
+        return best
+    }
+
+    /** 還原最多自動重試兩次 */
+    private fun retryRestore(): Boolean {
+        if (!restore || !hasPending() || restoreTries >= 2) return false
+        restoreTries++
+        return runCatching { widthPage(); true }.getOrDefault(false)
+    }
+
     private fun widthPage() {
         miBeginWidthPage()
-        scrolls = 0
+        scrolls = 0; dir = 1; misses = 0; turns = 0
         go(if (restore) "尋找原本的寬度設定" else "尋找最小寬度")
         val i = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
         i.putExtra(":settings:fragment_args_key", "density")
@@ -388,9 +476,19 @@ object TimelineFlow {
         open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")))
     }
 
-    private fun done(s: String) {
+    private fun done(s: String, good: Boolean = false) {
         step = ""
+        backThen = null
         msg(s)
+        svc?.let {
+            Notice.set(it, when {
+                hasPending() -> Notice.RESTORE
+                blocked -> Notice.POPUP
+                !good -> Notice.FAIL
+                restoreOnly -> ""
+                else -> Notice.OK
+            })
+        }
         finish()
     }
 
@@ -407,6 +505,11 @@ object TimelineFlow {
                 return
             } catch (_: Exception) {
             }
+        }
+        if (restore && !blocked && retryRestore()) {
+            h.removeCallbacks(tick)
+            h.postDelayed(tick, 800)
+            return
         }
         if (restore) why = "還原未確認：原值 ${Prefs.int(K_PENDING, -1)} dp，目前 ${sw()} dp。請手動確認"
         done(why + if (hasPending()) "。請在開發人員選項將最小寬度還原為 ${pendingWidth()} dp" else "")
@@ -425,6 +528,10 @@ object TimelineFlow {
                     else s.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
                 }
             }, 900)
+            // 沒有後台彈出權限時叫不出本 App，改按返回鍵退回去
+            if (m) for (t in listOf(2400L, 3600L)) h.postDelayed({
+                if (step.isEmpty() && viaBack && MainActivity.focused == null) s.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+            }, t)
         }
     }
 
@@ -465,7 +572,9 @@ object TimelineFlow {
 
     private fun advance() {
         val s = svc ?: return
+        backThen?.let { stepBack(it); return }
         if (miWidthReached()) return
+        if (pageBlocked()) return
         val orig = Prefs.int(K_WIDTH, -1)
         val pend = Prefs.int(K_PENDING, orig)
 
@@ -473,7 +582,7 @@ object TimelineFlow {
             if (sw() == pend) {
                 Prefs.removeNow(K_PENDING)
                 if (error.isEmpty() && !restoreOnly) recordSuccess("無障礙")
-                done(if (error.isEmpty()) (if (restoreOnly) "畫面已還原" else "已完成停止流程，畫面已還原至原始寬度。") else "$error。畫面已還原")
+                done(if (error.isEmpty()) (if (restoreOnly) "畫面已還原" else "已完成停止流程，畫面已還原至原始寬度。") else "$error。畫面已還原", good = error.isEmpty())
             }
             return
         }
@@ -490,15 +599,7 @@ object TimelineFlow {
             step.startsWith("尋找") -> {
                 if (restore && sw() == pend) { go("檢查還原"); return }
                 if (click(word(root, *WIDTH))) { go("編輯最小寬度"); return }
-                if (!restore || scrolls < 12) {
-                    val sc = find(root) { it.isScrollable } ?: return
-                    if (scrolls < 50 && sc.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) { scrolls++; return }
-                    if (!restore) { fail("已停止搜尋，請確認開發人員選項中的最小寬度"); return }
-                }
-                if (scrolls < 13) {
-                    scrolls = 13
-                    Toast.makeText(s, "已停止自動滑動。請滑到最小寬度，助手會繼續還原。", Toast.LENGTH_LONG).show()
-                }
+                search(root)
             }
             step == "編輯最小寬度" -> {
                 val edit = find(root) { it.isEditable } ?: return
